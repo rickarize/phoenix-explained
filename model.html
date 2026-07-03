@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Part 1 · What Phoenix actually stores</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Serif:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="style.css" />
+<style>
+  /* session derivation simulator */
+  .sim-span {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 0.75rem;
+    align-items: center;
+    border: 1px solid var(--hairline);
+    border-left: 3px solid var(--kc);
+    background: var(--kw);
+    border-radius: 6px;
+    padding: 0.5rem 0.75rem;
+    margin-bottom: 0.5rem;
+    font-family: var(--sans);
+  }
+  .sim-span .who { font-size: 0.82rem; }
+  .sim-span .who b { font-weight: 600; }
+  .sim-span .who .m { font-family: var(--mono); font-size: 0.7rem; color: var(--ink-3); }
+  .sim-span select {
+    font-family: var(--mono);
+    font-size: 0.75rem;
+    padding: 0.25rem 0.4rem;
+    border-radius: 6px;
+    border: 1px solid var(--baseline);
+    background: var(--surface);
+    color: var(--ink);
+  }
+  .sim-result {
+    font-family: var(--mono);
+    font-size: 0.78rem;
+    line-height: 1.7;
+    background: var(--surface-sunken);
+    border: 1px solid var(--hairline);
+    border-radius: 6px;
+    padding: 0.7rem 0.9rem;
+    margin-top: 0.9rem;
+  }
+  .sim-result .ok { color: var(--status-good); font-weight: 600; }
+  .sim-result .drop { color: var(--status-critical); font-weight: 600; }
+
+  /* root span resolver */
+  .rs-row {
+    display: flex;
+    align-items: center;
+    gap: 0.7rem;
+    font-family: var(--sans);
+    font-size: 0.82rem;
+    border: 1px solid var(--hairline);
+    border-left: 3px solid var(--kc);
+    background: var(--kw);
+    border-radius: 6px;
+    padding: 0.45rem 0.7rem;
+    margin-bottom: 0.45rem;
+    transition: opacity 0.25s ease;
+  }
+  .rs-row .m { font-family: var(--mono); font-size: 0.7rem; color: var(--ink-2); }
+  .rs-row .crown { margin-left: auto; font-family: var(--sans); font-size: 0.7rem; font-weight: 700; color: var(--accent); }
+  .rs-row.dropped { opacity: 0.25; text-decoration: line-through; }
+  .rs-verdict { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; margin-top: 1rem; }
+  @media (max-width: 640px) { .rs-verdict { grid-template-columns: 1fr; } }
+  .rs-verdict > div {
+    border: 1px solid var(--hairline);
+    border-radius: 8px;
+    padding: 0.7rem 0.9rem;
+    font-family: var(--sans);
+    font-size: 0.8rem;
+    background: var(--surface-sunken);
+  }
+  .rs-verdict .h { font-family: var(--mono); font-size: 0.7rem; color: var(--ink-3); margin-bottom: 0.35rem; }
+  .rs-verdict .v { font-family: var(--mono); font-size: 0.8rem; font-weight: 600; }
+  .rs-verdict .v.null { color: var(--status-critical); }
+  .toggle-row { display: flex; align-items: center; gap: 0.6rem; font-family: var(--sans); font-size: 0.82rem; margin-top: 0.9rem; }
+</style>
+</head>
+<body>
+<main>
+  <p class="eyebrow"><span class="k">part</span> = 1 / 5</p>
+  <h1>What Phoenix actually stores</h1>
+  <p class="dek">
+    Five nouns appear in the Phoenix interface: session, turn, trace, root span, span.
+    One is a database row with real content, one is a container holding nothing but
+    timestamps, one is a query predicate with two competing definitions, one is an
+    attribute convention, and one is a styling decision. Let's take them in order of
+    how real they are.
+  </p>
+
+  <dl class="defs">
+    <div>
+      <dt>span<span class="tag tag--first-class">first-class</span></dt>
+      <dd>A database row with a JSON attribute bag, events, status, and cached token counts. The only noun with content of its own.</dd>
+    </div>
+    <div>
+      <dt>trace<span class="tag tag--derived">derived</span></dt>
+      <dd>A row that exists to be pointed at: ids and timestamps, nothing else. Latency, cost, tokens, input, output — all computed from its spans at query time.</dd>
+    </div>
+    <div>
+      <dt>root span<span class="tag tag--derived">derived</span></dt>
+      <dd>Not a row at all — a <code>WHERE</code> clause. Phoenix currently ships two versions of the clause that disagree when spans go missing.</dd>
+    </div>
+    <div>
+      <dt>session<span class="tag tag--convention">convention</span></dt>
+      <dd>A row created because some span carried a <code>session.id</code> attribute. First writer wins; disagreements are silently ignored.</dd>
+    </div>
+    <div>
+      <dt>turn<span class="tag tag--convention">UI fiction</span></dt>
+      <dd>No table, no column, no API type. A turn is a trace, wearing its root span's input and output as a costume.</dd>
+    </div>
+  </dl>
+
+  <h2>The span: the one real thing</h2>
+  <p>
+    Spans arrive over OTLP — Phoenix runs a gRPC collector endpoint
+    (<code>src/phoenix/server/grpc_server.py</code>) and an HTTP one
+    (<code>POST /v1/traces</code>, protobuf only,
+    <code>src/phoenix/server/api/routers/v1/traces.py:293</code>). Each span lands as a row
+    in <code>spans</code> with its identifiers (<code>span_id</code>, nullable
+    <code>parent_id</code>, <code>trace_rowid</code>), name, kind, start/end times, a JSON
+    <code>attributes</code> column, events, and status
+    (<code>src/phoenix/db/models.py:817</code>).
+  </p>
+  <p>
+    On top of raw OTel, Phoenix expects <strong>OpenInference</strong> semantic conventions —
+    a vocabulary of attribute keys that says "this span is an LLM call"
+    (<code>openinference.span.kind</code>), "here is its prompt"
+    (<code>llm.input_messages.*</code>), "here is what it cost"
+    (<code>llm.token_count.prompt</code>). Conventions are how flat attribute bags acquire
+    meaning; they are also just strings, which means they are promises, not guarantees.
+    Phoenix trusts them at ingest: token counts get denormalized into real columns, and —
+    notably — <em>cumulative</em> token counts get written onto every ancestor span via
+    upward propagation at insert time
+    (<code>src/phoenix/db/insertion/span.py:164</code>). Remember that write-amplification
+    trick; it comes back in Part&nbsp;5.
+  </p>
+
+  <h2>The trace: a container containing nothing</h2>
+  <p>
+    Phoenix does materialize a <code>traces</code> table, which makes it more of a "thing"
+    here than in OTel proper, where a trace is nothing but a shared id. But look at the
+    columns (<code>src/phoenix/db/models.py:758</code>): <code>trace_id</code>, a project
+    foreign key, a nullable session foreign key, <code>start_time</code>,
+    <code>end_time</code>. That's the entire record. No attributes, no status, no input, no
+    output, no cost.
+  </p>
+  <ul>
+    <li><strong>Latency</strong> is a hybrid property, <code>end_time − start_time</code> (<code>models.py:772</code>).</li>
+    <li><strong>Cost</strong> is aggregated from <code>span_costs</code> by a dataloader at query time (<code>Trace.py:445</code>).</li>
+    <li><strong>Tokens</strong> are summed from span columns; the traces table has none.</li>
+    <li><strong>"The trace's input/output"</strong> — the thing every user actually wants — doesn't exist. The UI substitutes the root span's <code>input.value</code> and <code>output.value</code>.</li>
+  </ul>
+  <p>
+    So a Phoenix trace is best understood as a <strong>rendezvous point</strong>: a row that
+    exists so that spans, a session pointer, and annotations have something to join against.
+    It is a label, not a box. This has a user-facing consequence worth stating plainly:
+    <em>you cannot say anything about a trace directly</em>. You can't tag it, you can't set
+    metadata on it, you can't mark it failed. Anything trace-shaped you want to express must
+    be smuggled in through a span — in practice, the root span — or attached after the fact
+    as an annotation. Whether that's a defect or a discipline is the subject of Part&nbsp;2.
+  </p>
+
+  <h2>The root span: a predicate, currently two predicates</h2>
+  <p>
+    Since the trace row is empty, the root span does a lot of work: it is the trace's face in
+    every list view, the source of the trace's "input" and "output," and — as we'll see — the
+    body double that receives the trace's annotations in the sessions UI. Which makes it
+    uncomfortable that "root span" means two different things in the codebase:
+  </p>
+  <ul>
+    <li>
+      The GraphQL <code>Trace.rootSpan</code> field means <strong>strictly</strong>
+      <code>parent_id IS NULL</code>
+      (<code>src/phoenix/server/api/dataloaders/trace_root_spans.py:26</code>).
+    </li>
+    <li>
+      The span-list queries mean <code>parent_id IS NULL</code> <strong>or</strong> "the
+      parent never arrived" — an orphan-aware CTE, on by default
+      (<code>src/phoenix/server/api/types/Trace.py:308</code>, and
+      <code>orphan_span_as_root_span: bool = True</code> in the REST API,
+      <code>routers/v1/spans.py:157</code>).
+    </li>
+  </ul>
+  <p>
+    Why would a parent "never arrive"? Because spans export when they <em>end</em>. A crashed
+    process, a sampled-out parent, a collector hiccup, or simply a root span that hasn't
+    finished yet — all of these produce a trace whose spans reference a parent that isn't in
+    the table. Try it:
+  </p>
+
+  <figure class="widget breakout">
+    <div class="widget__head">
+      <span class="widget__title">The root span resolver</span>
+      <span class="widget__hint">Click a span to make it "never arrive"</span>
+    </div>
+    <div class="widget__body">
+      <div id="rs-rows"></div>
+      <div class="toggle-row">
+        <input type="checkbox" id="rs-orphan" checked />
+        <label for="rs-orphan"><code>orphanSpanAsRootSpan</code> (span-list queries; default true)</label>
+      </div>
+      <div class="rs-verdict">
+        <div>
+          <div class="h">GraphQL Trace.rootSpan — strict parent_id IS NULL</div>
+          <div class="v" id="rs-strict"></div>
+        </div>
+        <div>
+          <div class="h">Span list with rootSpansOnly — orphan-aware CTE</div>
+          <div class="v" id="rs-cte"></div>
+        </div>
+      </div>
+    </div>
+    <figcaption>
+      Drop <code>handle_message</code> and the two definitions diverge: the trace list and
+      the sessions page (both built on <code>rootSpan</code>) show an empty-faced trace,
+      while the trace's own span view happily promotes the orphan. Same trace, two answers
+      to "what is this?"
+    </figcaption>
+  </figure>
+
+  <h2>The session: an attribute with a table</h2>
+  <p>
+    Sessions are OpenInference's answer to "this request was part of a conversation." The
+    contract: the application stamps <code>session.id</code> (and nothing else —
+    <code>conversation.id</code> is not honored) onto its spans, and Phoenix groups traces
+    that share the stamp. The mechanics are worth knowing exactly, because they're where the
+    abstraction leaks (<code>src/phoenix/db/insertion/span.py:62–99</code>):
+  </p>
+  <ul>
+    <li>The id is read from <strong>any span</strong> in the trace, not specifically the root.</li>
+    <li>The <strong>first</strong> span to arrive carrying a <code>session.id</code> binds the whole trace to that session.</li>
+    <li>Every subsequent <code>session.id</code> in the same trace — including a <em>conflicting</em> one — is <strong>silently ignored</strong>.</li>
+    <li>The <code>project_sessions</code> row stores a session id string and a time range that widens as traces attach (<code>models.py:735</code>). Like the trace, it contains nothing else.</li>
+  </ul>
+
+  <figure class="widget breakout">
+    <div class="widget__head">
+      <span class="widget__title">Session derivation, first-writer-wins</span>
+      <span class="widget__hint">Assign session.id attributes; spans bind in arrival order</span>
+    </div>
+    <div class="widget__body">
+      <div id="sim-spans"></div>
+      <div class="sim-result" id="sim-result"></div>
+    </div>
+    <figcaption>
+      Arrival order is end-time order, so the deepest, fastest span usually writes first.
+      Put <code>sess-A</code> on the tool span and <code>sess-B</code> on the root:
+      the trace lands in <code>sess-A</code> and nobody is told about <code>sess-B</code>.
+      There is no UI surface, log line, or annotation that records the conflict.
+    </figcaption>
+  </figure>
+
+  <p>
+    The practical upshot for instrumentation authors: <strong>session identity is the
+    application's job, done span-by-span, with no referee</strong>. Phoenix cannot validate
+    it, only believe it. This is the single biggest difference between "sessions" in Phoenix
+    and sessions in systems that treat conversations as first-class server-side objects — a
+    comparison Part&nbsp;3 makes concrete.
+  </p>
+
+  <h2>The turn: a costume the trace wears</h2>
+  <p>
+    The sessions detail page shows a conversation: alternating user and assistant messages,
+    one pair per "turn." Here is what a turn is made of
+    (<code>app/src/pages/trace/SessionDetailsTraceList.tsx</code>):
+  </p>
+  <ul>
+    <li>A turn <strong>is</strong> a trace — each trace in the session renders as exactly one turn.</li>
+    <li>The user message is the root span's <code>input.value</code>; the assistant message is its <code>output.value</code> (<code>SessionTurnDetail</code>, line 320 on).</li>
+    <li>The "user" label is parsed out of root-span attributes.</li>
+    <li>The turn's <strong>Annotate</strong> button opens the <em>span</em> annotation dialog against the root span (line 281).</li>
+  </ul>
+  <p>
+    Every one of those is a reasonable move locally, and the stack of them is how you get an
+    interface that quietly depends on four assumptions at once: the trace has a root span
+    (see resolver above), the root span carries chat-shaped I/O, one trace equals one
+    conversational exchange, and annotating the root span is the same as annotating the
+    turn. All four hold for a simple chatbot. Part&nbsp;5 is about the systems for which
+    none of them hold.
+  </p>
+
+  <h2>Annotations: the capability/interface gap, in one table</h2>
+  <p>
+    Phoenix's annotation model is genuinely good: annotations are separate rows (LLM, code,
+    or human annotator; label + score + explanation) attached to a target, which sidesteps
+    OTel's span immutability entirely. The schema supports four targets
+    (<code>src/phoenix/db/models.py</code>): spans, traces, sessions, and retrieved
+    documents. The interface supports fewer:
+  </p>
+  <table class="cmp">
+    <thead>
+      <tr><th>Level</th><th>DB table</th><th>API mutations</th><th>UI: view</th><th>UI: create</th></tr>
+    </thead>
+    <tbody>
+      <tr><td><strong>Span</strong></td><td class="mono">span_annotations</td><td>✓</td><td>✓</td><td>✓</td></tr>
+      <tr><td><strong>Document</strong></td><td class="mono">document_annotations</td><td>✓</td><td>✓</td><td>✓ (per retrieved chunk)</td></tr>
+      <tr><td><strong>Trace</strong></td><td class="mono">trace_annotations</td><td>✓</td><td>✓</td><td>partial — no dedicated flow; evals land here</td></tr>
+      <tr><td><strong>Session</strong></td><td class="mono">project_session_annotations</td><td>✓ (<code>createProjectSessionAnnotations</code>)</td><td>✓ (summaries, timeseries)</td><td><strong>✗ — no create/edit surface exists</strong></td></tr>
+    </tbody>
+  </table>
+  <p>
+    So: the data model can annotate a session; the API can annotate a session; the UI shows
+    session annotations that arrived through the API; and a human looking at a session in
+    the UI cannot make one. The button that looks like it does this annotates a span
+    instead. This isn't a data modeling problem — it's the interface failing to keep up with
+    the model, which is precisely the gap Part&nbsp;4 proposes to close.
+  </p>
+
+  <div class="callout">
+    <span class="label">part 1 in one paragraph</span>
+    Phoenix stores spans. Traces and sessions are join keys with timestamps; root spans are
+    a predicate (two predicates, until someone unifies them); turns are presentation. The
+    annotation system is built for all three levels but only surfaced for one and a half.
+    None of this is hidden — it's all right there in <code>models.py</code> — but the
+    interface presents the derived things with the same visual confidence as the real
+    thing, and the seams show exactly where you'd predict: missing roots, conflicting
+    session ids, and annotation buttons that aim one level below where they point.
+  </div>
+</main>
+
+<script>
+  // ---- root span resolver -------------------------------------------------
+  const RS = [
+    { id: "9f01", parent: null,   name: "handle_message", kind: "agent" },
+    { id: "9f02", parent: "9f01", name: "plan",           kind: "llm" },
+    { id: "9f03", parent: "9f01", name: "lookup_order",   kind: "tool" },
+    { id: "9f04", parent: "9f03", name: "http_get",       kind: "tool" },
+  ];
+  const dropped = new Set();
+  const rsRows = document.getElementById("rs-rows");
+  RS.forEach((s) => {
+    const d = document.createElement("button");
+    d.className = `rs-row k-${s.kind}`;
+    d.style.width = "100%";
+    d.style.cursor = "pointer";
+    d.style.textAlign = "left";
+    d.setAttribute("aria-pressed", "false");
+    d.innerHTML = `<b>${s.name}</b><span class="m">span=${s.id} parent=${s.parent ?? "∅"}</span><span class="crown"></span>`;
+    d.addEventListener("click", () => {
+      dropped.has(s.id) ? dropped.delete(s.id) : dropped.add(s.id);
+      d.classList.toggle("dropped", dropped.has(s.id));
+      d.setAttribute("aria-pressed", String(dropped.has(s.id)));
+      rsRender();
+    });
+    rsRows.appendChild(d);
+    s.el = d;
+  });
+  const rsOrphan = document.getElementById("rs-orphan");
+  rsOrphan.addEventListener("change", rsRender);
+
+  function rsRender() {
+    const present = RS.filter((s) => !dropped.has(s.id));
+    const ids = new Set(present.map((s) => s.id));
+    const strict = present.filter((s) => s.parent === null);
+    const cte = rsOrphan.checked
+      ? present.filter((s) => s.parent === null || !ids.has(s.parent))
+      : strict;
+    RS.forEach((s) => {
+      const isRoot = cte.includes(s) && !dropped.has(s.id);
+      s.el.querySelector(".crown").textContent = isRoot ? (s.parent === null ? "ROOT" : "ORPHAN → ROOT") : "";
+    });
+    const strictEl = document.getElementById("rs-strict");
+    strictEl.textContent = strict.length ? strict.map((s) => s.name).join(", ") : "null — trace has no face";
+    strictEl.classList.toggle("null", !strict.length);
+    document.getElementById("rs-cte").textContent = cte.length
+      ? cte.map((s) => s.name).join(", ")
+      : "no spans qualify";
+  }
+  rsRender();
+
+  // ---- session derivation simulator ---------------------------------------
+  // Arrival order = end-time order: leaf spans finish first.
+  const SIM = [
+    { id: "9f03", name: "lookup_order (arrives 1st — ends first)", kind: "tool", sess: "" },
+    { id: "9f02", name: "plan (arrives 2nd)", kind: "llm", sess: "" },
+    { id: "9f01", name: "handle_message — root (arrives last — ends last)", kind: "agent", sess: "sess-A" },
+  ];
+  const simWrap = document.getElementById("sim-spans");
+  SIM.forEach((s) => {
+    const d = document.createElement("div");
+    d.className = `sim-span k-${s.kind}`;
+    d.innerHTML = `
+      <div class="who"><b>${s.name}</b><br /><span class="m">span=${s.id}</span></div>
+      <label class="m" style="font-family: var(--sans); font-size: 0.75rem"
+        >session.id&nbsp;
+        <select>
+          <option value="">— none —</option>
+          <option value="sess-A"${s.sess === "sess-A" ? " selected" : ""}>sess-A</option>
+          <option value="sess-B"${s.sess === "sess-B" ? " selected" : ""}>sess-B</option>
+        </select></label>`;
+    d.querySelector("select").addEventListener("change", (e) => {
+      s.sess = e.target.value;
+      simRender();
+    });
+    simWrap.appendChild(d);
+  });
+  function simRender() {
+    const lines = [];
+    let bound = null;
+    SIM.forEach((s) => {
+      if (!s.sess) {
+        lines.push(`${s.id} arrives · no session.id · —`);
+      } else if (bound === null) {
+        bound = s.sess;
+        lines.push(`${s.id} arrives · session.id=${s.sess} · <span class="ok">trace bound to ${s.sess}</span>`);
+      } else if (s.sess === bound) {
+        lines.push(`${s.id} arrives · session.id=${s.sess} · already bound, no-op`);
+      } else {
+        lines.push(`${s.id} arrives · session.id=${s.sess} · <span class="drop">CONFLICT — silently ignored</span>`);
+      }
+    });
+    lines.push(bound
+      ? `→ project_sessions: <b>${bound}</b> gains this trace; time range widens`
+      : `→ trace belongs to no session; it will not appear on the sessions page`);
+    document.getElementById("sim-result").innerHTML = lines.join("<br />");
+  }
+  simRender();
+</script>
+<script src="shared.js"></script>
+</body>
+</html>

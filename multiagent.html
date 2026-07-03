@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Part 5 · When one agent becomes forty</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Serif:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="style.css" />
+<style>
+  .fan { font-family: var(--sans); }
+  .fan__controls { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; margin-bottom: 0.9rem; }
+  .fan__controls label { font-size: 0.82rem; display: flex; align-items: center; gap: 0.5rem; }
+  .fan__controls input[type="range"] { width: 180px; accent-color: var(--accent); }
+  .fan__controls .n { font-family: var(--mono); font-weight: 600; min-width: 2ch; }
+  .fan__stage { position: relative; overflow: hidden; transition: height 0.3s ease; }
+  .fan__bar {
+    position: absolute;
+    height: 16px;
+    border-radius: 4px;
+    background: var(--kw);
+    border: 1px solid color-mix(in srgb, var(--kc) 50%, transparent);
+    border-left: 2.5px solid var(--kc);
+    font-size: 0.62rem;
+    font-weight: 600;
+    color: var(--ink-2);
+    line-height: 14px;
+    padding: 0 0.35rem;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+  .fan__lanehdr {
+    position: absolute;
+    left: 0;
+    font-family: var(--mono);
+    font-size: 0.64rem;
+    color: var(--ink-3);
+    line-height: 16px;
+  }
+  .fan__group {
+    position: absolute;
+    left: 0;
+    right: 0;
+    border: 1px solid var(--hairline);
+    border-left: 3px solid var(--kc);
+    background: var(--surface-sunken);
+    border-radius: 6px;
+    padding: 0.4rem 0.7rem;
+    font-size: 0.75rem;
+  }
+  .fan__group b { font-weight: 600; }
+  .fan__group .m { font-family: var(--mono); font-size: 0.68rem; color: var(--ink-2); }
+  .fan__group .bad { color: var(--status-critical); font-weight: 600; }
+  .fan__meta {
+    font-family: var(--mono);
+    font-size: 0.72rem;
+    color: var(--ink-2);
+    border-top: 1px solid var(--hairline);
+    margin-top: 0.8rem;
+    padding-top: 0.6rem;
+  }
+  .fan__meta .warn { color: var(--kind-tool); font-weight: 600; }
+
+  .verdict-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.8rem; margin: 1.5rem 0 2rem; }
+  @media (max-width: 640px) { .verdict-grid { grid-template-columns: 1fr; } }
+  .verdict {
+    border: 1px solid var(--hairline);
+    border-radius: 10px;
+    background: var(--surface);
+    padding: 0.9rem 1.05rem;
+    font-family: var(--sans);
+    font-size: 0.85rem;
+    line-height: 1.5;
+  }
+  .verdict .h {
+    font-family: var(--mono);
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    margin-bottom: 0.5rem;
+    display: block;
+  }
+  .verdict.keep .h { color: var(--status-good); }
+  .verdict.fix .h { color: var(--kind-tool); }
+  .verdict.build .h { color: var(--accent); }
+  .verdict.drop .h { color: var(--status-critical); }
+  .verdict ul { margin: 0; padding-left: 1.1rem; }
+  .verdict li { margin-bottom: 0.4rem; color: var(--ink-2); }
+  .verdict li b { color: var(--ink); font-weight: 600; }
+</style>
+</head>
+<body>
+<main>
+  <p class="eyebrow"><span class="k">part</span> = 5 / 5</p>
+  <h1>When one agent becomes forty</h1>
+  <p class="dek">
+    Everything so far assumed the classic shape: a user asks, a mostly-sequential pipeline
+    answers, repeat. Multi-agent systems break the shape in four independent ways — and
+    it's worth being precise about which layer each break lands on, because two of them
+    stress OTel, and all four stress the waterfall.
+  </p>
+
+  <h2>The four breaks</h2>
+  <ul>
+    <li><strong>Fan-out:</strong> an orchestrator spawns N parallel subagents. Width replaces depth.</li>
+    <li><strong>Fan-in:</strong> their results get merged, judged, deduplicated. The computation is a DAG, not a tree.</li>
+    <li><strong>Long horizons:</strong> tasks run for hours or days, pause for humans, resume from checkpoints. "The request" stops being a natural unit.</li>
+    <li><strong>Handoffs:</strong> work crosses queues, schedulers, and agent-to-agent protocols, where trace context goes to die.</li>
+  </ul>
+
+  <h2>Does this stress the OTel model?</h2>
+  <p>
+    Less than you'd guess, in an instructive pattern: <strong>OTel handles the shapes it
+    was born for — concurrency and distribution — and strains exactly where agents stop
+    resembling RPC.</strong>
+  </p>
+  <p>
+    <strong>Fan-out: no stress at all.</strong> Twelve parallel children of one parent is a
+    tree; OTel was designed by people whose services fanned out to hundreds of backends.
+    The wire format, context propagation, and Phoenix's schema absorb it without comment.
+    (One local caveat: Phoenix's ancestor-propagating cumulative token counts, Part&nbsp;1,
+    make each inserted span cost writes proportional to its depth — fine for wide-shallow
+    swarms, worth watching for deep chains.)
+  </p>
+  <p>
+    <strong>Fan-in: real stress.</strong> One <code>parent_span_id</code> means the merge
+    node can name only one of its twelve inputs as parent; the other eleven relationships
+    need <strong>span links</strong>, which instrumentation rarely emits and UIs — ours
+    included — don't render. The lineage isn't unrepresentable, it's just uninstrumented
+    and invisible, which for a debugging tool is the same thing. This is the sharpest gap:
+    the question a multi-agent debugger asks constantly — <em>which subagent's output
+    poisoned the final answer?</em> — is precisely a fan-in lineage question.
+  </p>
+  <p>
+    <strong>Long horizons: stress, but on a different joint than people think.</strong>
+    Nothing in OTel caps a trace's duration; what breaks is the <em>experience</em>, because
+    spans surface only on completion (Part&nbsp;2's scrubber, now hours long) and because a
+    days-long trace makes "trace = the thing you look at" absurd. Practical systems chunk
+    the work into many traces and group them — which quietly promotes the
+    <strong>session</strong> from "nice for chatbots" to <em>the</em> load-bearing
+    container. Phoenix's session is ready for this structurally (it's just a grouping key)
+    and unready semantically: it means "conversation," carries a chat-shaped UI, and can't
+    be annotated from that UI.
+  </p>
+  <p>
+    <strong>Handoffs: stress OTel shares with everyone.</strong> When work crosses a queue
+    or an A2A boundary, either the context propagates (same ever-growing trace), or it
+    doesn't (orphaned trace with no visible relation). The correct OTel answer is "new
+    trace, linked to the producer span" — links again. No vendor's proprietary model solves
+    this either; they just fail with different error messages. The difference is that
+    application-first products can at least attach both traces to a server-side task
+    object; we need the grouping-key equivalent.
+  </p>
+
+  <h2>Does it stress the interface? Watch it happen</h2>
+  <p>
+    The waterfall's implicit contract: reading top-to-bottom approximates reading
+    time-order, and height is proportional to work. Both clauses fail under fan-out —
+    parallel bars overlap in time while stacking in space, so the page grows linearly in
+    spans while the information grows not at all. Drag the slider:
+  </p>
+
+  <figure class="widget breakout fan">
+    <div class="widget__head">
+      <span class="widget__title">Fan-out stress test</span>
+      <div class="seg" id="fan-seg" role="group" aria-label="Projection">
+        <button data-mode="waterfall" aria-pressed="true">Waterfall</button>
+        <button data-mode="lanes" aria-pressed="false">Agent lanes</button>
+        <button data-mode="groups" aria-pressed="false">Collapsed groups</button>
+      </div>
+    </div>
+    <div class="widget__body">
+      <div class="fan__controls">
+        <label>subagents <input type="range" id="fan-n" min="2" max="24" value="4" /> <span class="n" id="fan-nv">4</span></label>
+      </div>
+      <div class="fan__stage" id="fan-stage"></div>
+      <div class="fan__meta" id="fan-meta"></div>
+    </div>
+    <figcaption>
+      Same trace, three projections — the series' theme one last time. The waterfall stays
+      correct and becomes unreadable; lanes keep time legible by spending a row per agent;
+      collapsed groups trade the timeline for an answer to "what happened," surfacing the
+      one failed branch instead of hiding it at scroll position 61. A real trace view needs
+      all three, plus rendered span links for the fan-in edges.
+    </figcaption>
+  </figure>
+
+  <p>
+    And the waterfall is only the most visible casualty. The <strong>sessions page</strong>
+    renders each trace as a chat turn via its root span's I/O — a subagent's trace has
+    neither a user message nor a chat-shaped root, so agent swarms produce sessions full of
+    mute "turns." The <strong>root-span-as-face</strong> pattern breaks when continuation
+    and handoff traces have entry points that aren't requests. <strong>Annotation
+    targeting</strong> gets genuinely ambiguous: the thing you want to judge — "did the
+    research task succeed?" — may span four traces and two sessions, an object no current
+    level represents.
+  </p>
+
+  <h2>The practices, sorted</h2>
+  <div class="verdict-grid">
+    <div class="verdict keep">
+      <span class="h">✓ scales — keep leaning on it</span>
+      <ul>
+        <li><b>Immutable spans, append-only ingest.</b> Concurrency-proof by construction; swarms make this bet look better, not worse.</li>
+        <li><b>Grouping keys as containers.</b> The session mechanism (group by attribute) is exactly how task-, job-, and agent-level containers should work too. The mechanism generalizes; only the chat semantics don't.</li>
+        <li><b>Annotations as side tables.</b> Target-agnostic by design — already pointed at four levels, trivially pointable at new ones.</li>
+        <li><b>OTel context propagation.</b> The only credible story for traces that cross real process boundaries, which multi-agent systems do constantly.</li>
+      </ul>
+    </div>
+    <div class="verdict fix">
+      <span class="h">△ strains — fix before it calcifies</span>
+      <ul>
+        <li><b>Waterfall as the default projection.</b> Keep it for sequential traces; detect parallelism and offer lanes/groups.</li>
+        <li><b>Root span as the trace's face.</b> Resolve once, orphan-aware, with an honest fallback when there is no face.</li>
+        <li><b>Session = conversation.</b> Generalize to "thread of related traces," of which chat is one flavor.</li>
+        <li><b>Depth-proportional cumulative rollups.</b> Fine today; profile before agents get deeper.</li>
+      </ul>
+    </div>
+    <div class="verdict build">
+      <span class="h">+ new — build for this world</span>
+      <ul>
+        <li><b>Span links, end to end.</b> Emit them in OpenInference instrumentation, store them queryably, render them. Fan-in lineage is the killer feature nobody ships well yet.</li>
+        <li><b>Agent identity as a dimension.</b> Filter, color, and group by <i>which agent</i> — aligned with OTel's emerging <span class="m">gen_ai.*</span> agent conventions rather than against them.</li>
+        <li><b>Aggregate projections.</b> "12 × research_subtask, 1 failed" as a first-class rendering, not a UX afterthought.</li>
+        <li><b>Live partial traces.</b> The orphan forest, labeled as in-progress, instead of pretending nothing is happening for 40 minutes.</li>
+      </ul>
+    </div>
+    <div class="verdict drop">
+      <span class="h">✗ abandon — quietly, now</span>
+      <ul>
+        <li><b>Turn = trace.</b> True for chatbots, false for everything arriving next; every feature built on it inherits the falsehood.</li>
+        <li><b>Annotate-the-root-as-proxy.</b> Already wrong at session level (Part 1); indefensible when "the task" spans traces.</li>
+        <li><b>Trace as the unit of user attention.</b> The trace is becoming an implementation detail between span and thread. Design attention around the path, not the middle level.</li>
+        <li><b>Waiting for completeness.</b> No trace was ever knowably complete (Part 2); long-horizon agents just make the fiction expensive.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="callout">
+    <span class="label">the series in one paragraph</span>
+    Phoenix stores exactly one honest object — the immutable span — and derives everything
+    users care about. That architecture is the right side of the fork to be on: it bought
+    the whole OTel ecosystem, and Part&nbsp;3 showed the rich mental models competitors sell
+    can mostly be materialized at read time on top of it. What can't be derived is interface
+    honesty: a UI that names its levels, degrades visibly at the seams (missing roots,
+    partial traces, swallowed conflicts), annotates what it says it annotates, and projects
+    parallel work as parallel. The data model is further ahead than the interface — the
+    schema already believes in sessions, traces, and spans equally. The screen should catch
+    up before the swarms arrive.
+  </div>
+</main>
+
+<script>
+  // ---- fan-out stress test ---------------------------------------------------
+  // Deterministic pseudo-random per-agent timings (no Math.random — stable across renders)
+  function h(i, k) { return ((i * 2654435761 + k * 40503) % 1000) / 1000; }
+  const KINDS = ["retriever", "llm", "tool"];
+  function branches(N) {
+    const out = [];
+    for (let i = 0; i < N; i++) {
+      const t0 = 0.5 + h(i, 1) * 1.2;
+      const dur = 2.2 + h(i, 2) * 3.4;
+      const failed = N >= 6 && i === Math.floor(N * 0.6);
+      const spans = [
+        { name: `subagent_${i + 1}`, kind: "agent", t0, t1: t0 + dur, agent: i, failed },
+        { name: "search", kind: KINDS[i % 3], t0: t0 + 0.15, t1: t0 + 0.15 + dur * 0.35, agent: i },
+        { name: "synthesize", kind: "llm", t0: t0 + dur * 0.45, t1: t0 + dur * 0.97, agent: i },
+      ];
+      out.push({ i, t0, dur, failed, spans });
+    }
+    return out;
+  }
+
+  const stage = document.getElementById("fan-stage");
+  const meta = document.getElementById("fan-meta");
+  const nv = document.getElementById("fan-nv");
+  let fanMode = "waterfall";
+  let N = 4;
+
+  function fanRender() {
+    const br = branches(N);
+    const W = stage.clientWidth;
+    const orch = { name: "orchestrator", kind: "agent", t0: 0, t1: Math.max(...br.map((b) => b.t0 + b.dur)) + 1.4 };
+    const merge = { name: "merge_results", kind: "llm", t0: orch.t1 - 1.3, t1: orch.t1 - 0.1 };
+    const T = orch.t1;
+    const x = (t) => (t / T) * W;
+    stage.innerHTML = "";
+    const bar = (s, y, labelExtra = "") => {
+      const d = document.createElement("div");
+      d.className = `fan__bar k-${s.kind}`;
+      d.style.left = x(s.t0) + "px";
+      d.style.width = Math.max(x(s.t1) - x(s.t0), 30) + "px";
+      d.style.top = y + "px";
+      d.textContent = (s.failed ? "✗ " : "") + s.name + labelExtra;
+      if (s.failed) d.style.borderLeftColor = "var(--status-critical)";
+      stage.appendChild(d);
+      return d;
+    };
+
+    let rows = 0, note = "";
+    if (fanMode === "waterfall") {
+      const all = [orch, ...br.flatMap((b) => b.spans), merge].sort((a, b) => a.t0 - b.t0);
+      all.forEach((s, i) => bar(s, i * 20));
+      rows = all.length;
+      stage.style.height = rows * 20 + 4 + "px";
+      note = `renders ${rows} rows · height grows linearly with span count` +
+        (N >= 6 ? ` · <span class="warn">the failed branch is at scroll position ${all.findIndex((s) => s.failed) + 1} of ${rows}</span>` : "");
+    } else if (fanMode === "lanes") {
+      bar(orch, 0);
+      br.forEach((b, i) => {
+        const hdr = document.createElement("div");
+        hdr.className = "fan__lanehdr";
+        hdr.style.top = 24 + i * 22 + "px";
+        hdr.textContent = `agent ${i + 1}` + (b.failed ? " ✗" : "");
+        if (b.failed) hdr.style.color = "var(--status-critical)";
+        stage.appendChild(hdr);
+        // children only — the parent subagent span would overlap its own
+        // children inside one lane; the lane itself represents the agent
+        b.spans.slice(1).forEach((s) => bar({ ...s, failed: b.failed && s.name === "synthesize" }, 24 + i * 22));
+      });
+      bar(merge, 24 + br.length * 22);
+      rows = br.length + 2;
+      stage.style.height = 24 + (br.length + 1) * 22 + 22 + "px";
+      note = `renders ${rows} lanes · one row per agent, parallelism reads as parallel · still linear in agent count`;
+    } else {
+      bar(orch, 0);
+      const ok = br.filter((b) => !b.failed);
+      const bad = br.filter((b) => b.failed);
+      const groups = [];
+      if (ok.length) {
+        const avg = ok.reduce((a, b) => a + b.dur, 0) / ok.length;
+        groups.push({ cls: "k-agent", html: `<b>${ok.length} × subagent</b> <span class="m">avg ${avg.toFixed(1)}s · ${ok.length * 3} spans · all ok — expand ▸</span>` });
+      }
+      bad.forEach((b) => groups.push({ cls: "k-agent", html: `<b class="bad">✗ subagent_${b.i + 1}</b> <span class="m">${b.dur.toFixed(1)}s · failed in synthesize — expand ▸</span>` }));
+      groups.push({ cls: "k-llm", html: `<b>merge_results</b> <span class="m">1.2s · fan-in of ${br.length} branches (lineage: span links, if only we rendered them)</span>` });
+      groups.forEach((g, i) => {
+        const d = document.createElement("div");
+        d.className = `fan__group ${g.cls}`;
+        d.style.top = 26 + i * 44 + "px";
+        d.innerHTML = g.html;
+        stage.appendChild(d);
+      });
+      rows = groups.length + 1;
+      stage.style.height = 26 + groups.length * 44 + 6 + "px";
+      note = `renders ${rows} groups · constant-ish in agent count · the failed branch is promoted, not buried`;
+    }
+    meta.innerHTML = `${N} subagents · ${N * 3 + 2} spans · ${note}`;
+  }
+  fanRender();
+  document.getElementById("fan-n").addEventListener("input", (e) => {
+    N = +e.target.value;
+    nv.textContent = N;
+    fanRender();
+  });
+  document.getElementById("fan-seg").addEventListener("modechange", (e) => {
+    fanMode = e.detail;
+    fanRender();
+  });
+  addEventListener("resize", fanRender);
+</script>
+<script src="shared.js"></script>
+</body>
+</html>

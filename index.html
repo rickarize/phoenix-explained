@@ -1,0 +1,345 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Spans All the Way Down — a field guide to the Phoenix tracing data model</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Serif:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="style.css" />
+<style>
+  /* ---- the projections widget ---- */
+  .proj {
+    position: relative;
+    transition: height 0.45s cubic-bezier(0.3, 0, 0.2, 1);
+    font-family: var(--sans);
+  }
+  .pspan {
+    position: absolute;
+    left: 0;
+    top: 0;
+    border: 1px solid color-mix(in srgb, var(--kc) 45%, transparent);
+    border-left: 3px solid var(--kc);
+    background: var(--kw);
+    border-radius: 5px;
+    padding: 0.28rem 0.55rem;
+    overflow: hidden;
+    white-space: nowrap;
+    transition:
+      transform 0.45s cubic-bezier(0.3, 0, 0.2, 1),
+      width 0.45s cubic-bezier(0.3, 0, 0.2, 1),
+      height 0.45s cubic-bezier(0.3, 0, 0.2, 1),
+      opacity 0.35s ease;
+  }
+  .pspan__row { display: flex; gap: 0.6rem; align-items: baseline; }
+  .pspan__kind {
+    font-size: 0.62rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    color: var(--kc);
+    text-transform: uppercase;
+  }
+  .pspan__name { font-size: 0.8rem; font-weight: 600; color: var(--ink); }
+  .pspan__ids, .pspan__attrs, .pspan__io {
+    font-family: var(--mono);
+    font-size: 0.68rem;
+    color: var(--ink-2);
+  }
+  .pspan__ids .null { color: var(--status-critical); font-weight: 600; }
+  .pspan__ids .sess { color: var(--accent); font-weight: 600; }
+  .pspan__io { display: none; line-height: 1.5; }
+  .pspan__io b { color: var(--ink-3); font-weight: 600; }
+  .pspan__dur {
+    position: absolute;
+    right: 0.5rem;
+    top: 0.3rem;
+    font-family: var(--mono);
+    font-size: 0.65rem;
+    color: var(--ink-3);
+    display: none;
+  }
+
+  /* per-mode content visibility */
+  .proj[data-mode="wire"] .pspan__attrs { display: block; }
+  .proj:not([data-mode="wire"]) .pspan__attrs { display: none; }
+  .proj[data-mode="wire"] .pspan__ids { display: inline; }
+  .proj[data-mode="tree"] .pspan__ids { display: inline; opacity: 0.75; }
+  .proj[data-mode="waterfall"] .pspan__ids,
+  .proj[data-mode="session"] .pspan__ids { display: none; }
+  .proj[data-mode="waterfall"] .pspan__dur { display: block; }
+  .proj[data-mode="waterfall"] .pspan--narrow .pspan__dur { display: none; }
+  .proj[data-mode="session"] .pspan--root .pspan__io { display: block; }
+  .proj[data-mode="session"] .pspan--child { opacity: 0.45; }
+
+  .proj-label {
+    position: absolute;
+    left: 0;
+    font-family: var(--mono);
+    font-size: 0.68rem;
+    color: var(--ink-3);
+    letter-spacing: 0.02em;
+    transition: transform 0.45s cubic-bezier(0.3, 0, 0.2, 1), opacity 0.3s ease;
+    white-space: nowrap;
+  }
+  .proj-label b { color: var(--ink-2); font-weight: 600; }
+  .proj-note { min-height: 3.2em; }
+
+  /* series map */
+  .toc { display: grid; grid-template-columns: 1fr 1fr; gap: 0.8rem; margin: 1.75rem 0; }
+  @media (max-width: 640px) { .toc { grid-template-columns: 1fr; } }
+  .toc a {
+    display: block;
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+    border-radius: 10px;
+    padding: 1rem 1.15rem;
+    text-decoration: none;
+    color: var(--ink);
+  }
+  .toc a:hover { border-color: var(--accent); }
+  .toc .n { font-family: var(--mono); font-size: 0.72rem; color: var(--accent); display: block; margin-bottom: 0.3rem; }
+  .toc .t { font-family: var(--sans); font-weight: 600; font-size: 0.98rem; display: block; margin-bottom: 0.3rem; letter-spacing: -0.01em; }
+  .toc .d { font-family: var(--sans); font-size: 0.82rem; color: var(--ink-2); line-height: 1.5; display: block; }
+</style>
+</head>
+<body>
+<main>
+  <p class="eyebrow"><span class="k">series</span> = a field guide to the Phoenix tracing data model</p>
+  <h1>Spans all the way down</h1>
+  <p class="dek">
+    Phoenix ingests OpenTelemetry traces and shows you sessions, turns, traces, and spans.
+    Exactly one of those four things actually exists. This series is about what that fact
+    buys us, what it costs us, and how the interface should be honest about it.
+  </p>
+
+  <p>
+    Here is the entire data model of OpenTelemetry tracing, and therefore the entire data
+    model that arrives at Phoenix over the wire: <strong>a span is a named, timed operation
+    with a bag of key–value attributes and three identifiers</strong> — its own
+    <code>span_id</code>, an optional <code>parent_id</code>, and a <code>trace_id</code>
+    shared with other spans. That's it. There is no trace record on the wire. There is no
+    session record anywhere. There is certainly no "turn."
+  </p>
+  <p>
+    Everything above the span is a query. A <em>trace</em> is
+    <code>GROUP&nbsp;BY&nbsp;trace_id</code>. A <em>tree</em> is a recursive join on
+    <code>parent_id</code>. A <em>session</em> is <code>GROUP&nbsp;BY</code> an attribute
+    (<code>session.id</code>) that the application promised to stamp on its spans. A
+    <em>turn</em> is a styling decision applied to a trace's root span. None of this is a
+    complaint — deriving structure from flat, immutable records is a fine architecture, and
+    Part&nbsp;2 argues it's mostly the right one. But an interface designed as if traces and
+    sessions were sturdy first-class objects will keep tripping over the places where they
+    aren't, and ours does, in ways this series will point at specifically.
+  </p>
+
+  <figure class="widget breakout">
+    <div class="widget__head">
+      <span class="widget__title">One dataset, four projections</span>
+      <div class="seg" id="proj-seg" role="group" aria-label="Projection">
+        <button data-mode="wire" aria-pressed="true">Wire</button>
+        <button data-mode="tree" aria-pressed="false">Trace tree</button>
+        <button data-mode="waterfall" aria-pressed="false">Waterfall</button>
+        <button data-mode="session" aria-pressed="false">Session</button>
+      </div>
+    </div>
+    <div class="widget__body">
+      <div class="legend" style="margin-bottom: 1rem">
+        <span><span class="swatch" style="background: var(--kind-agent)"></span>agent</span>
+        <span><span class="swatch" style="background: var(--kind-tool)"></span>tool</span>
+        <span><span class="swatch" style="background: var(--kind-llm)"></span>llm</span>
+        <span><span class="swatch" style="background: var(--kind-retriever)"></span>retriever</span>
+      </div>
+      <div class="proj" id="proj" data-mode="wire" aria-live="polite"></div>
+    </div>
+    <figcaption class="proj-note" id="proj-note"></figcaption>
+  </figure>
+
+  <p>
+    The nine records above never change — only the query does. That's the mental model this
+    series keeps returning to: <strong>the span is the only object; trace, waterfall, and
+    session are projections</strong>. When a projection looks like a container, it's worth
+    asking what happens at its edges: when the root span never arrives, when two spans
+    disagree about <code>session.id</code>, when a trace is still growing while you look at
+    it. Those edge cases are where Phoenix's interface currently wobbles, and they're all
+    downstream of treating a projection like an object.
+  </p>
+
+  <h2>The series</h2>
+  <nav class="toc" aria-label="Parts">
+    <a href="model.html"><span class="n">part 1</span><span class="t">What Phoenix actually stores</span>
+      <span class="d">Spans, traces, root spans, sessions, and turns — which are rows, which are queries, which are fictions. Grounded in the schema and ingestion code.</span></a>
+    <a href="otel.html"><span class="n">part 2</span><span class="t">The price of speaking OTel</span>
+      <span class="d">What compliance guarantees about our data shape, what it forbids us from representing, and whether a trace is a container or just a label.</span></a>
+    <a href="landscape.html"><span class="n">part 3</span><span class="t">How everyone else models it</span>
+      <span class="d">LangSmith runs, Langfuse traces, Braintrust spans, Weave calls. Who has the cleaner mental model, and which of their moves we can steal without leaving OTel.</span></a>
+    <a href="interface.html"><span class="n">part 4</span><span class="t">Panels for a three-level world</span>
+      <span class="d">If sessions, traces, and spans deserve equal inspection and annotation, what does the screen look like? Wireframes and an argument for a persistent inspector.</span></a>
+    <a href="multiagent.html"><span class="n">part 5</span><span class="t">When one agent becomes forty</span>
+      <span class="d">Subagents, fan-out, and long-running work. What stresses the OTel model, what stresses the waterfall, and which habits to abandon before they calcify.</span></a>
+  </nav>
+
+  <div class="aside">
+    <p style="margin: 0">
+      <strong>Audience note.</strong> This is written for people who are comfortable with
+      databases, distributed systems, and reading a schema, but new to AI observability.
+      It assumes no familiarity with OpenTelemetry, LangSmith, or Phoenix itself. Where a
+      claim is about Phoenix's actual behavior rather than its documentation, it cites the
+      code — file and line — so you can check.
+    </p>
+  </div>
+</main>
+
+<script>
+  // ---- projections widget -------------------------------------------------
+  // Nine spans: a three-turn support-bot session. Times are seconds from each
+  // trace's own start. Roots carry session.id and input/output values.
+  const SPANS = [
+    { id: "9f01", trace: "7f2c", parent: null,  name: "handle_message", kind: "agent", t0: 0.0, t1: 3.2,
+      io: ["Where is my order?", "It shipped Tuesday — arriving Thursday."] },
+    { id: "9f02", trace: "7f2c", parent: "9f01", name: "plan",          kind: "llm",   t0: 0.1, t1: 1.0 },
+    { id: "9f03", trace: "7f2c", parent: "9f01", name: "lookup_order",  kind: "tool",  t0: 1.1, t1: 1.7 },
+    { id: "9f04", trace: "7f2c", parent: "9f01", name: "respond",       kind: "llm",   t0: 1.8, t1: 3.1 },
+    { id: "9f05", trace: "b911", parent: null,  name: "handle_message", kind: "agent", t0: 0.0, t1: 4.5,
+      io: ["Can I return it?", "Yes — within 30 days. I've emailed you a label."] },
+    { id: "9f06", trace: "b911", parent: "9f05", name: "search_docs",   kind: "retriever", t0: 0.2, t1: 1.0 },
+    { id: "9f07", trace: "b911", parent: "9f05", name: "respond",       kind: "llm",   t0: 1.2, t1: 4.4 },
+    { id: "9f08", trace: "e04d", parent: null,  name: "handle_message", kind: "agent", t0: 0.0, t1: 2.1,
+      io: ["Thanks!", "Anytime. Anything else I can help with?"] },
+    { id: "9f09", trace: "e04d", parent: "9f08", name: "respond",       kind: "llm",   t0: 0.2, t1: 2.0 },
+  ];
+  // Arrival order on the wire: a span exports when it ENDS, so parents arrive
+  // after their children, and concurrent traces interleave.
+  const WIRE_ORDER = ["9f02", "9f03", "9f04", "9f01", "9f06", "9f09", "9f08", "9f07", "9f05"];
+  const TRACES = ["7f2c", "b911", "e04d"];
+  const SESSION = "sess-8f3a";
+
+  const proj = document.getElementById("proj");
+  const note = document.getElementById("proj-note");
+  const els = {};
+  const labels = [];
+
+  SPANS.forEach((s) => {
+    const e = document.createElement("div");
+    e.className = `pspan k-${s.kind} ${s.parent ? "pspan--child" : "pspan--root"}`;
+    const sess = s.parent ? "" : ` <span class="sess">session.id=${SESSION}</span>`;
+    e.innerHTML = `
+      <div class="pspan__row">
+        <span class="pspan__kind">${s.kind}</span>
+        <span class="pspan__name">${s.name}</span>
+        <span class="pspan__ids">span=${s.id} parent=${s.parent ?? '<span class="null">∅</span>'} trace=${s.trace}</span>
+      </div>
+      <div class="pspan__attrs">start=+${s.t0.toFixed(1)}s end=+${s.t1.toFixed(1)}s${sess}</div>
+      <div class="pspan__io">${s.io ? `<b>in&nbsp;</b>“${s.io[0]}”<br /><b>out</b> “${s.io[1]}”` : ""}</div>
+      <div class="pspan__dur">${(s.t1 - s.t0).toFixed(1)}s</div>`;
+    proj.appendChild(e);
+    els[s.id] = e;
+  });
+
+  function label(text) {
+    const l = document.createElement("div");
+    l.className = "proj-label";
+    l.innerHTML = text;
+    proj.appendChild(l);
+    labels.push(l);
+    return l;
+  }
+  // one label per trace + one session label + one wire label
+  const traceLabels = Object.fromEntries(TRACES.map((t, i) => [t, label("")]));
+  const sessLabel = label(`<b>project_session</b> session_id=${SESSION} · 3 traces`);
+  const wireLabel = label("↓ arrival order — a span exports when it ends, so roots land last");
+
+  const NOTES = {
+    wire: "What actually arrives: nine flat records. No trace object, no session object — just three shared trace_ids and a session.id attribute the app chose to stamp on its root spans. Note the roots arrive last: a span is exported when it ends.",
+    tree: "GROUP BY trace_id, then a recursive join on parent_id. The “trace” is this grouping — Phoenix materializes a traces row for it, but the row holds only ids and timestamps. Every fact you'd want to show about a trace is computed from its spans.",
+    waterfall: "The same trees with x = time. This is the projection every tracing tool defaults to, and for a single sequential request it's the right one. Part 5 is about what happens to it when 12 subagents run at once.",
+    session: "GROUP BY attributes['session.id']. Each trace becomes a “turn,” and the turn is represented by its root span's input and output values. Two projections deep — which is worth remembering when the UI invites you to annotate what you're looking at.",
+  };
+
+  function layout(mode) {
+    const W = proj.clientWidth;
+    const pad = 0;
+    let y = 0;
+    const place = (e, x, yy, w, h, op = 1) => {
+      e.style.transform = `translate(${x}px, ${yy}px)`;
+      e.style.width = w + "px";
+      e.style.height = h + "px";
+      e.style.opacity = op;
+    };
+    const placeLabel = (l, x, yy, visible = true) => {
+      l.style.transform = `translate(${x}px, ${yy}px)`;
+      l.style.opacity = visible ? 1 : 0;
+    };
+    labels.forEach((l) => placeLabel(l, 0, 0, false));
+
+    if (mode === "wire") {
+      placeLabel(wireLabel, pad, 0, true);
+      y = 24;
+      WIRE_ORDER.forEach((id) => {
+        place(els[id], pad, y, W, 46);
+        y += 52;
+      });
+    } else if (mode === "tree" || mode === "waterfall") {
+      const perTrace = {};
+      SPANS.forEach((s) => (perTrace[s.trace] ??= []).push(s));
+      TRACES.forEach((t, ti) => {
+        const spans = perTrace[t];
+        const dur = Math.max(...spans.map((s) => s.t1));
+        placeLabel(traceLabels[t], pad, y, true);
+        traceLabels[t].innerHTML = `<b>trace ${t}</b> · ${spans.length} spans · ${dur.toFixed(1)}s`;
+        y += 22;
+        // DFS order: root first, children by start time
+        const root = spans.find((s) => !s.parent);
+        const order = [root, ...spans.filter((s) => s.parent).sort((a, b) => a.t0 - b.t0)];
+        order.forEach((s) => {
+          if (mode === "tree") {
+            const depth = s.parent ? 1 : 0;
+            place(els[s.id], pad + depth * 26, y, W - depth * 26, 28);
+            y += 33;
+          } else {
+            const scale = W / dur;
+            const w = Math.max((s.t1 - s.t0) * scale, 74);
+            els[s.id].classList.toggle("pspan--narrow", w < 120);
+            place(els[s.id], s.t0 * scale, y, w, 28);
+            y += 33;
+          }
+        });
+        y += 14;
+      });
+    } else if (mode === "session") {
+      placeLabel(sessLabel, pad, 0, true);
+      y = 26;
+      const perTrace = {};
+      SPANS.forEach((s) => (perTrace[s.trace] ??= []).push(s));
+      TRACES.forEach((t, ti) => {
+        const spans = perTrace[t];
+        placeLabel(traceLabels[t], pad, y, true);
+        traceLabels[t].innerHTML = `<b>turn ${ti + 1}</b> = trace ${t}, shown as its root span`;
+        y += 22;
+        const root = spans.find((s) => !s.parent);
+        place(els[root.id], pad, y, W, 64);
+        // children tuck under the root, compressed
+        let cx = pad + 14;
+        spans.filter((s) => s.parent).forEach((s) => {
+          place(els[s.id], cx, y + 68, 150, 22, 0.45);
+          cx += 158;
+        });
+        y += 68 + 28 + 12;
+      });
+    }
+    proj.style.height = y + 6 + "px";
+    note.textContent = NOTES[mode];
+  }
+
+  let mode = "wire";
+  layout(mode);
+  document.getElementById("proj-seg").addEventListener("modechange", (e) => {
+    mode = e.detail;
+    proj.dataset.mode = mode;
+    layout(mode);
+  });
+  addEventListener("resize", () => layout(mode));
+</script>
+<script src="shared.js"></script>
+</body>
+</html>

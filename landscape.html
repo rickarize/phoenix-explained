@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Part 3 · How everyone else models it</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Serif:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="style.css" />
+<style>
+  .rosetta { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0.7rem; }
+  .rosetta .card {
+    border: 1px solid var(--hairline);
+    border-radius: 8px;
+    padding: 0.75rem 0.9rem;
+    background: var(--surface);
+    font-family: var(--sans);
+    font-size: 0.8rem;
+    line-height: 1.5;
+  }
+  .rosetta .card.phx { border-color: color-mix(in srgb, var(--accent) 45%, transparent); background: var(--accent-wash); }
+  .rosetta .card .p { font-family: var(--mono); font-size: 0.7rem; font-weight: 600; color: var(--ink-3); margin-bottom: 0.35rem; }
+  .rosetta .card .term { font-weight: 600; color: var(--ink); display: block; margin-bottom: 0.2rem; }
+  .rosetta .card .d { color: var(--ink-2); }
+</style>
+</head>
+<body>
+<main>
+  <p class="eyebrow"><span class="k">part</span> = 3 / 5</p>
+  <h1>How everyone else models it</h1>
+  <p class="dek">
+    Every AI observability product answers the same three questions — what is the unit of
+    record, is the request a real object, and who owns conversation identity — and the
+    answers sort the whole field into two philosophies. Phoenix sits firmly in one of them.
+  </p>
+
+  <h2>Two philosophies</h2>
+  <p>
+    <strong>Telemetry-first</strong> products (Phoenix, Datadog LLM Observability, anything
+    OTel-native) start from the wire: flat, immutable spans, emitted by anyone, assembled
+    into structure at read time. The model is whatever survives transport.
+    <strong>Application-first</strong> products (LangSmith, Langfuse, Braintrust, W&amp;B
+    Weave) start from the developer's program: <em>this function ran with these inputs and
+    returned these outputs</em>. Their SDKs own the write path, so their objects can be
+    richer — mutable while running, nested payloads intact, request and conversation as
+    real records with fields.
+  </p>
+  <p>
+    Neither side is confused; they optimized for different first questions.
+    Telemetry-first optimizes "will I be able to ingest whatever exists, from anywhere,
+    forever?" Application-first optimizes "will the developer's second-favorite debugging
+    question — <em>what did this request take in and put out?</em> — be answerable by a
+    primary-key lookup?" Everything below is downstream of that fork.
+  </p>
+
+  <figure class="widget breakout">
+    <div class="widget__head">
+      <span class="widget__title">Rosetta stone</span>
+      <div class="seg" id="ros-seg" role="group" aria-label="Concept">
+        <button data-mode="unit" aria-pressed="true">Unit of record</button>
+        <button data-mode="trace" aria-pressed="false">The request</button>
+        <button data-mode="session" aria-pressed="false">The conversation</button>
+        <button data-mode="scores" aria-pressed="false">Scores &amp; feedback</button>
+        <button data-mode="live" aria-pressed="false">In-flight visibility</button>
+      </div>
+    </div>
+    <div class="widget__body">
+      <div class="rosetta" id="ros-grid"></div>
+    </div>
+    <figcaption id="ros-note"></figcaption>
+  </figure>
+
+  <h2>The interesting details, per product</h2>
+
+  <h3>LangSmith: the run tree</h3>
+  <p>
+    LangSmith's primitive is the <strong>Run</strong>: a typed node (llm, chain, tool,
+    retriever…) with first-class <code>inputs</code> and <code>outputs</code> as structured
+    JSON, an error field, and timestamps. A trace is simply the tree under a root run — which
+    means <em>the trace has inputs, outputs, and a status by construction</em>, because the
+    root run is a real record, created at start and <strong>patched at end</strong>. That
+    create-then-patch protocol is the load-bearing difference from OTel: LangSmith sees runs
+    the moment they begin. Conversations ("threads") are, amusingly, a metadata convention —
+    a <code>session_id</code>/<code>thread_id</code> key on the root run — so their session
+    story is roughly as duct-taped as ours, one level up.
+  </p>
+
+  <h3>Langfuse: the trace as a real object</h3>
+  <p>
+    Langfuse is the cleanest expression of application-first modeling. The
+    <strong>trace</strong> is a first-class record with its own <code>input</code>,
+    <code>output</code>, <code>metadata</code>, <code>tags</code>, <code>user_id</code>, and
+    <code>session_id</code> — settable and updatable from application code at any point
+    during execution. <strong>Observations</strong> (spans, generations, events) hang off
+    it. <strong>Sessions</strong> are first-class and group traces. <strong>Scores</strong>
+    attach to traces, observations, or sessions symmetrically — the annotation model
+    Part&nbsp;4 argues for, shipped. Langfuse also ingests OTLP by mapping it into this
+    model, which is an existence proof that the wire format and the mental model can differ.
+  </p>
+
+  <h3>Braintrust: spans, but mutable</h3>
+  <p>
+    Braintrust looks OTel-ish — everything is a span, the root span stands in for the trace
+    — but spans are <strong>mergeable</strong>: log the same span id twice and the fields
+    merge, so you can open a span, stream into it, and close it later, even from a different
+    process. It's a quiet rejection of OTel's one core constraint (immutability) while
+    keeping its shape. The product's center of gravity is evals — datasets, experiments,
+    scorers — with production tracing as the feeder.
+  </p>
+
+  <h3>W&amp;B Weave: the program is the model</h3>
+  <p>
+    Weave traces <strong>calls</strong> — decorated function invocations with captured
+    inputs and outputs, linked to versioned code objects ("ops"). It's the most literal
+    "your program, replayed" model, excellent for the single-process notebook-to-app
+    workflow, and the least concerned with distributed transport of anything here.
+  </p>
+
+  <h3>Datadog LLM Observability: our philosophy, their scale</h3>
+  <p>
+    Datadog models LLM work as typed spans (workflow, agent, llm, tool) with
+    <code>session_id</code> tagging, riding the existing APM pipeline. Telemetry-first, like
+    us. Notable mostly as evidence that the big-infrastructure players landed on the same
+    side of the fork, for the same reasons: they don't control the write path either.
+  </p>
+
+  <h2>So who has the cleaner mental model?</h2>
+  <p>
+    For the core debugging loop — <em>find the bad request, read its input and output, look
+    inside, mark it</em> — yes, the application-first products are cleaner, and it isn't
+    close. In Langfuse the object the user is thinking about (this request, this
+    conversation) is the object in the database. In Phoenix it's a projection that usually
+    resolves correctly. Users don't see our schema, but they feel its edges: the trace
+    table that can't be tagged, the session that can't be annotated from the UI, the turn
+    whose "annotate" button aims one level down (Part&nbsp;1).
+  </p>
+  <p>
+    But the cleanliness is purchased with the write path. LangSmith's live run tree
+    requires create-then-patch through their SDK. Langfuse's updatable trace requires their
+    client and their two-phase writes. Braintrust's merges require their ingestion
+    semantics. Each of those products, when it decided to also accept OTLP, had to build the
+    same read-time reconstruction machinery we run — they just treat it as a compatibility
+    layer instead of the core. The moment you accept arbitrary OTel input (and at this point
+    they all felt compelled to), you inherit the orphan roots, the late spans, the
+    convention-based sessions. The difference is what happens next: <strong>they map the
+    mess into a rich model; we present the mess with good typography</strong>.
+  </p>
+
+  <h2>Can we make the transitions?</h2>
+  <p>
+    Mostly yes, because the fix is at the read/ingest boundary, not the wire. Nothing about
+    OTel compliance forbids Phoenix from <em>materializing</em> the objects users think in:
+  </p>
+  <ul>
+    <li>
+      <strong>Promote the trace from label to summary.</strong> At ingest (or first read),
+      cache trace-level facts onto the trace row: input/output copied from the resolved
+      root span, error status, token and cost totals. Phoenix already does exactly this
+      trick one level down — cumulative token counts on spans — so the pattern is proven
+      in-house. The root-span ambiguity doesn't disappear, but it gets resolved once, in one
+      place, with one policy, instead of per-view.
+    </li>
+    <li>
+      <strong>Unify the root-span predicate.</strong> One orphan-aware definition,
+      everywhere. This is a bug fix wearing a data-model costume.
+    </li>
+    <li>
+      <strong>Finish the session object.</strong> The table exists, the mutations exist
+      (Part&nbsp;1); what's missing is UI. Session-level annotation and inspection is a
+      frontend project, not a schema project.
+    </li>
+    <li>
+      <strong>What we can't have:</strong> in-flight visibility and authoritative
+      conversation identity. Those genuinely require owning the write path (create-then-patch,
+      or server-assigned sessions). The honest OTel-compatible approximations are partial-trace
+      rendering (show the orphan forest live, labeled as in-progress) and session validation
+      warnings (surface the conflicts we currently swallow) — worse than LangSmith's live
+      tree, much better than our current nothing.
+    </li>
+  </ul>
+  <div class="callout">
+    <span class="label">part 3 in one sentence</span>
+    The competitors with cleaner mental models got them by modeling the application rather
+    than the telemetry; Phoenix can adopt nearly all of that model at read time — trace as
+    summary object, session as annotatable object, one root policy — without giving up the
+    OTel write path that is its actual moat.
+  </div>
+  <p class="colophon" style="margin-top: 1.5rem">
+    Competitor descriptions reflect their public data models as of mid-2026; all of these
+    products move quickly, and the point is the philosophy fork, not any vendor's current
+    feature list.
+  </p>
+</main>
+
+<script>
+  const PRODUCTS = ["Phoenix", "LangSmith", "Langfuse", "Braintrust", "W&B Weave"];
+  const ROSETTA = {
+    unit: {
+      note: "The atom each system stores. Everyone has a span-shaped thing; the differences are typing and mutability.",
+      cells: [
+        ["span", "Immutable OTel span + OpenInference attributes. Typed by convention (openinference.span.kind)."],
+        ["run", "Typed node (llm/chain/tool…) with first-class inputs/outputs. Created at start, patched at end."],
+        ["observation", "Span, generation, or event under a trace. Generations get LLM-specific fields."],
+        ["span", "Span with mergeable writes — same id logged twice merges fields."],
+        ["call", "A decorated function invocation; inputs/outputs captured, linked to versioned code."],
+      ],
+    },
+    trace: {
+      note: "Is “the request” a record with fields, or a GROUP BY? This is the fork in the road.",
+      cells: [
+        ["trace = label", "Row with ids + timestamps only. Input/output/status impersonated by the root span at read time."],
+        ["trace = root run", "Real record: inputs, outputs, error, all first-class. The tree hangs under it."],
+        ["trace = object", "First-class record: input, output, metadata, tags, user — settable mid-run."],
+        ["trace = root span", "Root span stands in for the trace; mutability makes it a workable summary object."],
+        ["trace = root call", "The outermost call, with its captured inputs/outputs."],
+      ],
+    },
+    session: {
+      note: "Who owns conversation identity — the platform, or an attribute the app promises to stamp?",
+      cells: [
+        ["session.id attribute", "Convention. Any span, first-writer-wins, conflicts swallowed. Session row = id + time range."],
+        ["thread ≈ metadata", "Convention too: session_id/thread_id key in root-run metadata groups traces."],
+        ["session object", "First-class: traces carry session_id; sessions are queryable, scoreable objects."],
+        ["(weak)", "No central conversation object; grouping via fields/experiments."],
+        ["thread", "Thread grouping over calls; newer, still call-centric."],
+      ],
+    },
+    scores: {
+      note: "Where human/LLM judgments attach. The test of a hierarchy: are all its levels equally scoreable?",
+      cells: [
+        ["4 tables, 1.5 surfaced", "Span/trace/session/document annotations all exist in DB+API; UI creates only span (and document) ones."],
+        ["feedback on runs", "Feedback attaches to any run, incl. the root (= trace-level). Thread-level: aggregate views."],
+        ["scores, symmetric", "Scores attach to trace, observation, OR session — same primitive at every level."],
+        ["scores first-class", "Scores/feedback on any span; the whole product is organized around them."],
+        ["feedback on calls", "Feedback (emoji/notes/structured) attaches to calls."],
+      ],
+    },
+    live: {
+      note: "Can you watch work while it runs? Only possible if the platform sees starts, not just ends.",
+      cells: [
+        ["none", "Spans export on end. In-flight work is invisible; mid-flight traces render as orphan forests."],
+        ["yes", "Create-then-patch: runs appear when they start; the tree fills in live."],
+        ["yes", "Two-phase writes; trace and observations update during execution."],
+        ["partial", "Merge semantics allow open-now-finish-later spans."],
+        ["yes", "Calls stream as they start/finish."],
+      ],
+    },
+  };
+  const grid = document.getElementById("ros-grid");
+  const note = document.getElementById("ros-note");
+  function rosRender(mode) {
+    const { note: n, cells } = ROSETTA[mode];
+    grid.innerHTML = cells
+      .map(
+        ([term, d], i) => `
+      <div class="card ${i === 0 ? "phx" : ""}">
+        <div class="p">${PRODUCTS[i]}</div>
+        <span class="term">${term}</span>
+        <span class="d">${d}</span>
+      </div>`
+      )
+      .join("");
+    note.textContent = n;
+  }
+  rosRender("unit");
+  document.getElementById("ros-seg").addEventListener("modechange", (e) => rosRender(e.detail));
+</script>
+<script src="shared.js"></script>
+</body>
+</html>

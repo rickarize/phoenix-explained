@@ -1,0 +1,356 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Part 4 · Panels for a three-level world</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Serif:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="style.css" />
+<style>
+  /* wireframe kit */
+  .wf { font-family: var(--sans); }
+  .wf-stage { display: grid; gap: 8px; min-height: 380px; }
+  .wf .box {
+    border: 1.5px dashed var(--baseline);
+    border-radius: 8px;
+    padding: 0.55rem 0.65rem;
+    background: var(--surface);
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+    text-align: left;
+    font-family: var(--sans);
+    color: inherit;
+    transition: border-color 0.15s ease, background 0.15s ease;
+  }
+  .wf .box:hover { border-color: var(--ink-3); }
+  .wf .box.active { border-color: var(--accent); border-style: solid; background: var(--accent-wash); }
+  .wf .bl { font-family: var(--mono); font-size: 0.66rem; font-weight: 600; color: var(--ink-2); letter-spacing: 0.02em; }
+  .wf .bd { font-size: 0.7rem; color: var(--ink-3); line-height: 1.45; }
+  .wf .ghost {
+    border: 1px solid var(--hairline);
+    border-radius: 4px;
+    background: var(--surface-sunken);
+    height: 10px;
+  }
+  .wf .ghost.w60 { width: 60%; }
+  .wf .ghost.w80 { width: 80%; }
+  .wf .ghost.w40 { width: 40%; }
+  .wf .inner { display: flex; flex-direction: column; gap: 6px; margin-top: 2px; }
+  .wf-desc {
+    border-top: 1px solid var(--hairline);
+    margin-top: 1rem;
+    padding-top: 0.85rem;
+    font-family: var(--sans);
+    font-size: 0.85rem;
+    line-height: 1.55;
+    min-height: 5.5em;
+  }
+  .wf-desc .t { font-weight: 600; display: block; margin-bottom: 0.2rem; }
+  .wf-desc .t .lvl { font-family: var(--mono); font-size: 0.7rem; color: var(--accent); margin-left: 0.5em; }
+
+  /* annotation rail mini-figure */
+  .rail-demo { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 0.8rem; font-family: var(--sans); }
+  .rail {
+    border: 1px solid var(--hairline);
+    border-radius: 8px;
+    background: var(--surface);
+    padding: 0.7rem 0.85rem;
+    font-size: 0.75rem;
+  }
+  .rail .lvl {
+    display: inline-block;
+    font-family: var(--mono);
+    font-size: 0.64rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    border-radius: 999px;
+    padding: 0.08rem 0.5rem;
+    margin-bottom: 0.5rem;
+  }
+  .rail .lvl.s { background: var(--kind-agent-wash); color: var(--kind-agent); }
+  .rail .lvl.t { background: var(--kind-llm-wash); color: var(--kind-llm); }
+  .rail .lvl.sp { background: var(--kind-tool-wash); color: var(--kind-tool); }
+  .rail .item { display: flex; justify-content: space-between; border-bottom: 1px solid var(--hairline); padding: 0.3rem 0; color: var(--ink-2); }
+  .rail .item b { color: var(--ink); font-weight: 600; }
+  .rail .add { margin-top: 0.5rem; font-weight: 600; color: var(--accent); }
+  .rail .roll { margin-top: 0.5rem; color: var(--ink-3); font-size: 0.7rem; }
+</style>
+</head>
+<body>
+<main>
+  <p class="eyebrow"><span class="k">part</span> = 4 / 5</p>
+  <h1>Panels for a three-level world</h1>
+  <p class="dek">
+    Take the premise seriously: sessions, traces, and spans are all objects a user should be
+    able to reason about, debug, and richly annotate — with equal standing. Almost every
+    layout decision follows from that premise plus two rules. Wireframes below.
+  </p>
+
+  <h2>The diagnosis, briefly</h2>
+  <p>
+    Phoenix's current organization treats each level as a <em>different place</em>: a traces
+    table you leave to enter a trace page, a sessions table you leave to enter a session
+    page, a span drawer that opens inside either. The inspector's shape changes at each
+    hop, annotation is offered only at the span level (Part&nbsp;1), and "where am I in the
+    hierarchy" lives in the browser's back button. The individual screens are fine; the
+    <em>seams between levels</em> are where users lose state, and the seams are exactly
+    where AI debugging happens — you find the bad turn in a session, drop into its trace,
+    read one span, and pop back up to judge the conversation. That loop crosses all three
+    levels every time. An interface that makes level-crossing expensive taxes the core
+    loop.
+  </p>
+
+  <h2>Two rules that generate the layout</h2>
+  <ul>
+    <li>
+      <strong>Selection is a path, not a page.</strong> The selected object is always
+      <code>session / trace / span</code> (with any suffix possibly empty). Moving between
+      levels mutates the path; it never navigates away. The path is always visible and every
+      segment is clickable.
+    </li>
+    <li>
+      <strong>The canvas changes per level; the inspector never does.</strong> What a
+      session looks like (a transcript), what a trace looks like (a waterfall), and what a
+      span looks like (payloads) are legitimately different projections — that's the
+      canvas's job. But <em>inspecting</em> anything — identity, metadata, annotations,
+      evals — is the same activity at every level, so it deserves one persistent panel with
+      one shape, aimed at whatever the path points to.
+    </li>
+  </ul>
+  <p>
+    Rule two is the one that fixes annotation. If the inspector is level-agnostic and
+    always states its target, then "Annotate" on a session annotates the session — because
+    the session is what's selected, and the panel says so. The current bug (turn-level
+    annotate button writes to the root span) can't be expressed in this layout without the
+    label visibly lying.
+  </p>
+
+  <figure class="widget breakout wf">
+    <div class="widget__head">
+      <span class="widget__title">Panel organization schemes</span>
+      <div class="seg" id="wf-seg" role="group" aria-label="Scheme">
+        <button data-mode="A" aria-pressed="true">A · Navigator / Canvas / Inspector</button>
+        <button data-mode="B" aria-pressed="false">B · Zoom stack</button>
+        <button data-mode="C" aria-pressed="false">C · Today (for contrast)</button>
+      </div>
+    </div>
+    <div class="widget__body">
+      <div class="wf-stage" id="wf-stage"></div>
+      <div class="wf-desc" id="wf-desc"></div>
+    </div>
+    <figcaption>
+      Click any panel for its role. These are altitude maps, not pixel specs — the argument
+      is about which panels exist, what stays constant, and where selection state lives.
+    </figcaption>
+  </figure>
+
+  <h2>Scheme A is the recommendation. Why:</h2>
+  <ul>
+    <li>
+      <strong>The navigator makes the hierarchy legible for free.</strong> A collapsible
+      tree — turns at the top level, spans nested beneath — is a persistent, glanceable
+      answer to "what is this thing made of," which is the question the current UI answers
+      only by drilling. It also gives orphan spans and multi-root traces (Parts&nbsp;1
+      and&nbsp;5) an honest place to appear, rather than being a rendering surprise.
+    </li>
+    <li>
+      <strong>One canvas, three projections.</strong> Transcript at session altitude,
+      waterfall/tree at trace altitude, payload viewer at span altitude — with the level
+      tabs doubling as the zoom control. This is the same "projections of one dataset" idea
+      the whole series is built on, made into the navigation metaphor itself.
+    </li>
+    <li>
+      <strong>The inspector is where equal-annotatability becomes real.</strong> Same tabs
+      at every altitude (Summary · Annotations · Metadata), same annotation composer, an
+      explicit target chip ("annotating: <em>session abc-123</em>"), and roll-up counts
+      from lower levels so a session shows the verdicts accumulated on its traces and
+      spans.
+    </li>
+  </ul>
+  <p>
+    Scheme B — a single full-bleed canvas with a breadcrumb zoom stack — is the same
+    information architecture minus the persistent tree, and is the right <em>compact</em>
+    variant (small screens, embedded views). It costs you the always-visible structural
+    map, which matters most for the pathological traces where you need it most. Scheme C is
+    today's model, included because seeing "navigation = page transitions, inspector
+    changes shape at each hop, annotation exists at one level" drawn as boxes makes the
+    critique concrete.
+  </p>
+
+  <h2>The annotation rail: one component, three altitudes</h2>
+  <p>
+    The piece to build once and mount everywhere. Identity of layout across levels is what
+    teaches users that sessions, traces, and spans are equally first-class — no
+    documentation does this, panels do.
+  </p>
+
+  <figure class="widget breakout">
+    <div class="widget__head">
+      <span class="widget__title">Same rail, different target</span>
+      <span class="widget__hint">The level chip and the roll-up line are the only differences</span>
+    </div>
+    <div class="widget__body">
+      <div class="rail-demo">
+        <div class="rail">
+          <span class="lvl s">session</span>
+          <div class="item"><b>resolution</b><span>resolved ✓</span></div>
+          <div class="item"><b>user_sentiment</b><span>0.72</span></div>
+          <div class="roll">rollup: 3 traces · 2 annotated · 1 flagged span</div>
+          <div class="add">+ Annotate session…</div>
+        </div>
+        <div class="rail">
+          <span class="lvl t">trace</span>
+          <div class="item"><b>correctness</b><span>incorrect ✗</span></div>
+          <div class="item"><b>hallucination (eval)</b><span>0.91</span></div>
+          <div class="roll">rollup: 9 spans · 1 flagged</div>
+          <div class="add">+ Annotate trace…</div>
+        </div>
+        <div class="rail">
+          <span class="lvl sp">span</span>
+          <div class="item"><b>tool_choice</b><span>wrong tool</span></div>
+          <div class="item"><b>note</b><span>“stale order db”</span></div>
+          <div class="roll">2 document annotations on retrieved chunks</div>
+          <div class="add">+ Annotate span…</div>
+        </div>
+      </div>
+    </div>
+    <figcaption>
+      Everything here already exists in the schema and the GraphQL API, including session
+      annotations (<code>project_session_annotations</code>, Part&nbsp;1). The rail is a
+      frontend unification project: one composer, one list, one summary component,
+      parameterized by target type.
+    </figcaption>
+  </figure>
+
+  <h2>Details that make or break it</h2>
+  <ul>
+    <li>
+      <strong>Say what the object is made of, in the UI's own voice.</strong> A one-line
+      subtitle — "turn 2 of 3 · trace b911 · 9 spans" — does more to teach the data model
+      than any docs page. Where the model is derived, the interface should quietly admit
+      it: a session with no <code>session.id</code>-bearing spans isn't an error state, it's
+      a teachable empty state.
+    </li>
+    <li>
+      <strong>Degrade honestly at the edges.</strong> Missing root span? The trace's face
+      in lists should say "no root span (2 orphans)" — not render blank. In-flight trace?
+      Label it in-progress and show the partial forest (Part&nbsp;2's scrubber is
+      basically this feature's spec). Session-id conflict swallowed at ingest? Surface it
+      as a warning chip on the session. Every edge case Parts 1–2 catalogued is an empty
+      state to design, not a bug to hide.
+    </li>
+    <li>
+      <strong>Keyboard-native level crossing.</strong> If the core loop crosses levels
+      constantly, up/down (siblings) and left/right (altitude) should walk the path without
+      touching the mouse. This is cheap once selection-is-a-path is real, and impossible
+      before.
+    </li>
+  </ul>
+
+  <div class="callout">
+    <span class="label">part 4 in one sentence</span>
+    Make selection a visible session/trace/span path, let the canvas re-project per
+    altitude, and mount one unchanging inspector-with-annotation-rail beside it — at which
+    point equal annotatability stops being a feature request and becomes a side effect of
+    the layout.
+  </div>
+</main>
+
+<script>
+  // ---- wireframe schemes ----------------------------------------------------
+  const box = (key, label, body = "", inner = "") =>
+    `<button class="box" data-key="${key}" style="grid-area:${key}">
+       <span class="bl">${label}</span>
+       ${body ? `<span class="bd">${body}</span>` : ""}
+       ${inner ? `<span class="inner">${inner}</span>` : ""}
+     </button>`;
+  const ghosts = (n, w = ["w80", "w60", "w40"]) =>
+    Array.from({ length: n }, (_, i) => `<span class="ghost ${w[i % w.length]}"></span>`).join("");
+
+  const SCHEMES = {
+    A: {
+      grid: `"path path path" auto "nav canvas inspector" 1fr / 220px 1fr 280px`,
+      html:
+        box("path", "SELECTION PATH", "project ▸ session abc-123 ▸ trace b911 ▸ span 9f07 — every segment clickable; this IS the navigation state") +
+        box("nav", "NAVIGATOR", "the session as a tree: turns at top level, span trees nested beneath; orphans and parallel branches visibly placed", ghosts(6)) +
+        box("canvas", "CANVAS — re-projects per altitude", "session → transcript · trace → waterfall/tree · span → payloads. Level tabs double as zoom control.", ghosts(5)) +
+        box("inspector", "INSPECTOR — never changes shape", "Summary · Annotations · Metadata, identical at every altitude; target chip states exactly what gets annotated", ghosts(4)),
+      desc: {
+        path: ["Selection path", "session / trace / span", "The core state of the screen. Deep-linkable, keyboard-walkable, and the reason 'where am I' never needs the back button. Clicking a higher segment zooms out without discarding the deeper selection."],
+        nav: ["Navigator", "structure, always visible", "A collapsible tree of the selected session: turns, their span trees, token/latency chips. Its job is to make composition glanceable — including the awkward compositions (orphan roots, parallel subagent branches) that today only surface as rendering artifacts."],
+        canvas: ["Canvas", "the altitude-dependent projection", "The only panel allowed to change per level, because sessions, traces, and spans genuinely have different natural representations. The projection switch is the zoom: transcript ⇄ waterfall ⇄ payload."],
+        inspector: ["Inspector", "the altitude-independent panel", "One shape forever: identity header with an explicit level badge, then Summary / Annotations / Metadata. The annotation composer lives here and always names its target — making the annotate-the-wrong-level bug structurally inexpressible."],
+      },
+    },
+    B: {
+      grid: `"crumb crumb" auto "canvas inspector" 1fr / 1fr 300px`,
+      html:
+        box("crumb", "ZOOM STACK (breadcrumb)", "session abc-123 ▸ trace b911 ▸ span 9f07 — zoom out by clicking up the stack; no separate navigator") +
+        box("canvas", "CANVAS — full bleed", "same three projections as scheme A; drilling in pushes onto the stack, structure is discovered by descending rather than shown in a tree", ghosts(6)) +
+        box("inspector", "INSPECTOR", "identical to scheme A — this panel is the invariant across all schemes worth shipping", ghosts(4)),
+      desc: {
+        crumb: ["Zoom stack", "navigation as a stack", "The selection path rendered as breadcrumb-only. Cheaper horizontally, great on laptops and embedded contexts; the cost is that structure is only visible one level at a time."],
+        canvas: ["Canvas", "discover by descending", "With no navigator, the canvas carries structural duty too: the transcript must show per-turn span summaries, the waterfall must make children obviously enterable. Works well until traces get weird — and Part 5 says they will."],
+        inspector: ["Inspector", "same as scheme A", "Unchanged, deliberately. If only one thing survives from this document, it should be the persistent level-agnostic inspector with an explicit annotation target."],
+      },
+    },
+    C: {
+      grid: `"list list" auto "tracepage drawer" 1fr / 1fr 300px`,
+      html:
+        box("list", "TABLE PAGE (traces | sessions tabs)", "click a row → full page navigation; list state, filters, and scroll position live here and are lost on return") +
+        box("tracepage", "TRACE PAGE", "tree + waterfall; selecting the trace really selects its root span; sessions page is a sibling world with its own turn list", ghosts(6)) +
+        box("drawer", "SPAN DRAWER", "span details + the only annotation composer in the product; traces get evals here, sessions get nothing", ghosts(4)),
+      desc: {
+        list: ["Table page", "level 0 as a destination", "Perfectly good tables whose problem is what they imply: each level is a place you travel to, so cross-level state (which turn was I judging?) evaporates at every transition."],
+        tracepage: ["Trace page", "span-centric by construction", "The trace itself is barely selectable — its identity collapses into the root span (Part 1's spokesperson pattern, made into navigation). The session page repeats the pattern one level up: a turn is a costume over the root span."],
+        drawer: ["Span drawer", "annotation's only home", "The composer exists here and only here, which is how a schema with four annotation tables became a UI with one annotation surface. The drawer itself is fine; its exclusivity is the bug."],
+      },
+    },
+  };
+
+  const stage = document.getElementById("wf-stage");
+  const desc = document.getElementById("wf-desc");
+  let scheme = "A";
+  function wfRender() {
+    const s = SCHEMES[scheme];
+    stage.style.grid = s.grid;
+    stage.innerHTML = s.html;
+    desc.innerHTML = `<span class="t">Scheme ${scheme}<span class="lvl">click a panel</span></span>Select any panel above to read its role and rationale.`;
+    stage.querySelectorAll(".box").forEach((b) => {
+      b.addEventListener("click", () => {
+        stage.querySelectorAll(".box").forEach((x) => x.classList.toggle("active", x === b));
+        const [t, sub, body] = s.desc[b.dataset.key];
+        desc.innerHTML = `<span class="t">${t}<span class="lvl">${sub}</span></span>${body}`;
+      });
+    });
+  }
+  wfRender();
+  document.getElementById("wf-seg").addEventListener("modechange", (e) => {
+    scheme = e.detail;
+    wfRender();
+  });
+  // narrow screens: stack the grids
+  const mq = matchMedia("(max-width: 760px)");
+  function wfResponsive() {
+    if (mq.matches) {
+      stage.style.grid = "";
+      stage.style.display = "flex";
+      stage.style.flexDirection = "column";
+      stage.querySelectorAll(".box").forEach((b) => (b.style.gridArea = ""));
+    } else {
+      stage.style.display = "grid";
+      wfRender();
+    }
+  }
+  mq.addEventListener("change", wfResponsive);
+  wfResponsive();
+</script>
+<script src="shared.js"></script>
+</body>
+</html>

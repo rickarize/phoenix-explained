@@ -1,0 +1,355 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Part 2 · The price of speaking OTel</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Serif:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="style.css" />
+<style>
+  /* observer's timeline */
+  .obs { font-family: var(--sans); }
+  .obs__track { position: relative; height: 200px; margin: 0.5rem 0 0.75rem; }
+  .obs__bar {
+    position: absolute;
+    height: 26px;
+    border-radius: 5px;
+    border: 1.5px dashed color-mix(in srgb, var(--kc) 55%, transparent);
+    background: transparent;
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: var(--ink-3);
+    display: flex;
+    align-items: center;
+    padding: 0 0.5rem;
+    white-space: nowrap;
+    overflow: hidden;
+    transition: background 0.2s ease, border-style 0.2s ease, color 0.2s ease;
+  }
+  .obs__bar.known {
+    border-style: solid;
+    background: var(--kw);
+    color: var(--ink);
+    border-color: var(--kc);
+    border-left-width: 3px;
+  }
+  .obs__playhead {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 1.5px;
+    background: var(--accent);
+  }
+  .obs__playhead::after {
+    content: "now";
+    position: absolute;
+    top: -1.1rem;
+    left: -0.9rem;
+    font-family: var(--mono);
+    font-size: 0.65rem;
+    color: var(--accent);
+  }
+  .obs input[type="range"] { width: 100%; accent-color: var(--accent); }
+  .obs__status {
+    font-family: var(--mono);
+    font-size: 0.75rem;
+    color: var(--ink-2);
+    background: var(--surface-sunken);
+    border: 1px solid var(--hairline);
+    border-radius: 6px;
+    padding: 0.55rem 0.8rem;
+    margin-top: 0.75rem;
+    line-height: 1.6;
+  }
+  .obs__status .warn { color: var(--kind-tool); font-weight: 600; }
+
+  /* flattening widget */
+  .flat pre { margin: 0; border: none; border-radius: 0; }
+  .flat__note { font-family: var(--sans); font-size: 0.78rem; color: var(--ink-3); padding: 0.4rem 1.15rem 0; }
+  .flat .dropped { color: var(--status-critical); }
+  .flat .key { color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <p class="eyebrow"><span class="k">part</span> = 2 / 5</p>
+  <h1>The price of speaking OTel</h1>
+  <p class="dek">
+    OpenTelemetry is a wire protocol, a data model, and an ecosystem of instrumentation —
+    in roughly that order of rigor. Phoenix's decision to be a compliant OTLP collector is
+    the most consequential architectural choice in the product. Here's the whole trade,
+    both sides, priced honestly.
+  </p>
+
+  <h2>What OTel actually specifies</h2>
+  <p>
+    Strip the ecosystem away and OTel tracing specifies remarkably little, which is its
+    genius and its limitation. A span is a protobuf message with: a 16-byte
+    <code>trace_id</code>, an 8-byte <code>span_id</code>, an optional
+    <code>parent_span_id</code>, a name, start and end timestamps, a status, a list of
+    typed key–value <strong>attributes</strong> (strings, numbers, booleans, and arrays
+    thereof — no nesting), a list of timestamped <strong>events</strong>, and a list of
+    <strong>links</strong> to other spans. Spans are exported <em>after they end</em>, in
+    batches, over OTLP. Alongside the data model sits <strong>context propagation</strong>
+    (the W3C <code>traceparent</code> header) — the mechanism by which a trace id survives
+    hops across processes, queues, and services.
+  </p>
+  <p>
+    Note what's absent: there is no trace message. No session. No user. No conversation.
+    No "request outcome." The protocol ships leaves and lets everyone reconstruct trees.
+    Anything richer lives in <strong>semantic conventions</strong> — agreed-upon attribute
+    key names — which is where OpenInference (Phoenix's convention set) and OTel's own
+    emerging <code>gen_ai.*</code> conventions operate. Conventions are soft law:
+    universally violable, no compiler, no referee.
+  </p>
+
+  <h2>What compliance buys</h2>
+  <ul>
+    <li>
+      <strong>Instrumentation for free, forever.</strong> Anyone's OTel instrumentation —
+      OpenInference's, OpenLLMetry's, a framework's built-in tracer, or six lines of manual
+      SDK code — can point at Phoenix by changing an endpoint URL. No proprietary SDK, no
+      client library treadmill, no "supported frameworks" list that has to chase the
+      ecosystem.
+    </li>
+    <li>
+      <strong>The collector ecosystem.</strong> Sampling, batching, redaction, routing, and
+      fan-out (send the same spans to Phoenix <em>and</em> Datadog) are solved upstream by
+      the OTel Collector. Phoenix never has to build a data-plane.
+    </li>
+    <li>
+      <strong>Cross-service traces by default.</strong> If the surrounding microservices
+      speak <code>traceparent</code>, an LLM call deep in service C lands in the same trace
+      as the HTTP request that entered service A. Proprietary AI-observability SDKs mostly
+      cannot see outside their own process.
+    </li>
+    <li>
+      <strong>A credible no-lock-in story.</strong> The user's instrumentation investment is
+      portable away from Phoenix — which, in practice, is a reason to choose Phoenix. This
+      matters double for an open-source product; "our SDK, our format" is a much harder
+      sell.
+    </li>
+  </ul>
+
+  <h2>What compliance guarantees about our data shape</h2>
+  <p>
+    Because every producer speaks the same protocol, Phoenix gets to assume — structurally,
+    not by convention — that every unit of telemetry it will ever ingest:
+  </p>
+  <ul>
+    <li>has a globally unique identity and a trace membership (<code>span_id</code>, <code>trace_id</code>);</li>
+    <li>has <strong>at most one parent</strong>, so every trace is a forest, and (if nothing is lost) a tree;</li>
+    <li>has a bounded time interval — spans always end;</li>
+    <li>carries only flat, typed attributes — every payload is queryable with one indexing strategy;</li>
+    <li>is <strong>immutable</strong> — once received, a span never changes, so ingestion is append-only, caching is trivial, and an annotation store can safely hang off the side.</li>
+  </ul>
+  <p>
+    These are real engineering guarantees. Append-only immutable rows with tree structure
+    is about the most storage-friendly, cache-friendly shape telemetry can take, and
+    Phoenix's schema (Part&nbsp;1) leans on every one of these properties.
+  </p>
+
+  <h2>What compliance costs</h2>
+  <p>The sacrifices are the mirror image of the guarantees. Five of them matter.</p>
+
+  <h3>1. Nothing exists until it's over</h3>
+  <p>
+    Spans export on <em>end</em>. A 40-second agent run is invisible for 40 seconds, then
+    materializes all at once — leaves first, root last. While it runs, Phoenix sees a
+    partial trace with orphans; there is no moment at which any trace is knowably
+    "complete," because a straggler span can always arrive. Scrub the timeline:
+  </p>
+
+  <figure class="widget breakout">
+    <div class="widget__head">
+      <span class="widget__title">The observer's timeline</span>
+      <span class="widget__hint">Dashed = happening; solid = visible to Phoenix (span has ended and exported)</span>
+    </div>
+    <div class="widget__body obs">
+      <div class="obs__track" id="obs-track"></div>
+      <input type="range" id="obs-range" min="0" max="100" value="18" step="0.5"
+        aria-label="Wall-clock time" />
+      <div class="obs__status" id="obs-status"></div>
+    </div>
+    <figcaption>
+      This is why "why is my trace empty/weird?" is a support FAQ for every OTel-based tool:
+      mid-flight, the truthful rendering is an orphan forest. It's also why streaming LLM
+      output can't be watched live through spans alone — the span carrying the completion
+      doesn't exist until the last token does. (OTel's answer, real-time-ish span events or
+      logs, is bolted on, not native.)
+    </figcaption>
+  </figure>
+
+  <h3>2. There is no place to put trace-level facts</h3>
+  <p>
+    "This request came from user X, cost $0.04, and failed" is a sentence about a trace. The
+    protocol offers nowhere to say it. Every OTel-based product independently reinvents the
+    same workaround — <em>denormalize onto the root span and treat it as the trace's
+    spokesperson</em> — and inherits the same failure modes: the root arrives last, might
+    not arrive at all, and in multi-entry-point systems (Part&nbsp;5) might not be unique.
+    Part&nbsp;1 showed Phoenix's version of this: turns, trace lists, and the sessions page
+    all wear the root span as a mask.
+  </p>
+
+  <h3>3. Sessions are somebody else's problem</h3>
+  <p>
+    Conversation identity requires the <em>application</em> to thread a
+    <code>session.id</code> through every process that emits spans, stamp it reliably, and
+    never typo it. OTel's context mechanism (baggage) can carry it, but nothing enforces or
+    validates it. First-writer-wins (Part&nbsp;1) is Phoenix coping with the fact that the
+    protocol gives it no authoritative source.
+  </p>
+
+  <h3>4. Trees only — no joins, no reruns, no continuations</h3>
+  <p>
+    One <code>parent_span_id</code> means the shape of computation is a tree. Real agent
+    systems produce DAGs: two parallel subagents whose results are <em>merged</em>; a
+    workflow resumed from a checkpoint; a message that triggers work in another agent's
+    session. OTel's official escape hatch, <strong>span links</strong>, is honest but
+    second-class: links carry no semantics, most instrumentation never sets them, and most
+    UIs (Phoenix's included) don't render them. So the model quietly forbids the most
+    interesting structures modern agents produce. This is the load-bearing sacrifice, and
+    Part&nbsp;5 is entirely about it.
+  </p>
+
+  <h3>5. Flat attributes make chat payloads a second language</h3>
+  <p>
+    The natural unit of LLM observability is a structured message list. OTel attributes
+    are flat. So OpenInference encodes structure into key paths:
+  </p>
+
+  <figure class="widget breakout flat">
+    <div class="widget__head">
+      <span class="widget__title">What your code has vs. what the wire carries</span>
+      <div class="seg" id="flat-seg" role="group" aria-label="View">
+        <button data-mode="code" aria-pressed="true">Your code</button>
+        <button data-mode="wire" aria-pressed="false">OTel attributes</button>
+      </div>
+    </div>
+    <pre id="flat-pre"></pre>
+    <figcaption>
+      Workable — Phoenix stores the bag as JSON and re-nests dotted keys — but it means
+      size-capped attribute values silently truncate payloads, there's no schema to
+      validate against, and every consumer re-implements the re-nesting. The message list,
+      the single most important payload in the domain, travels steerage.
+    </figcaption>
+  </figure>
+
+  <h2>So is a Phoenix "trace" a conceptual container?</h2>
+  <p>
+    A real container has four things: identity, contents, a boundary, and a lifecycle. An
+    OTel trace has identity only — a 16-byte number that spans claim membership in. Nothing
+    is ever "in" it on the wire; it has no boundary (spans with that id may arrive forever)
+    and no lifecycle (it is never opened, closed, or completed). Phoenix materializes a
+    <code>traces</code> row, which adds a second thing — a time range — but as Part&nbsp;1
+    showed, still no contents.
+  </p>
+  <p>
+    So the precise answer is: <strong>a trace is a label that the interface dresses up as a
+    container</strong>. Users, reasonably, expect container semantics — "show me the
+    request: its input, its output, whether it succeeded" — because that's what the word
+    "trace" gestures at and what competitor products literally provide as an object. The
+    gap between label and container is where most of the interface clumsiness this series
+    catalogs actually lives: empty-faced traces when roots are missing, annotation aimed at
+    spokesspans, completeness that can't be promised.
+  </p>
+  <div class="callout">
+    <span class="label">the trade, in one sentence</span>
+    OTel compliance buys Phoenix the entire instrumentation ecosystem and an append-only,
+    guaranteed-shape storage model, and the price is that the two objects users most want to
+    reason about — the request and the conversation — exist only as derived projections
+    that the interface must fake convincingly at read time.
+  </div>
+  <p>
+    That price is payable. The wire format does not have to be the mental model — a point
+    the competitors make for us, next.
+  </p>
+</main>
+
+<script>
+  // ---- observer's timeline -------------------------------------------------
+  // one trace, absolute seconds; total window 10s
+  const OBS = [
+    { name: "handle_message", kind: "agent",     t0: 0.4, t1: 9.4, row: 0 },
+    { name: "plan",           kind: "llm",       t0: 0.6, t1: 2.2, row: 1 },
+    { name: "search_docs",    kind: "retriever", t0: 2.4, t1: 3.3, row: 2 },
+    { name: "lookup_order",   kind: "tool",      t0: 3.5, t1: 4.6, row: 3 },
+    { name: "respond (streaming)", kind: "llm",  t0: 4.9, t1: 9.2, row: 4 },
+  ];
+  const T = 10;
+  const track = document.getElementById("obs-track");
+  const bars = OBS.map((s) => {
+    const b = document.createElement("div");
+    b.className = `obs__bar k-${s.kind}`;
+    b.textContent = s.name;
+    track.appendChild(b);
+    return b;
+  });
+  const playhead = document.createElement("div");
+  playhead.className = "obs__playhead";
+  track.appendChild(playhead);
+
+  function obsLayout() {
+    const W = track.clientWidth;
+    OBS.forEach((s, i) => {
+      const b = bars[i];
+      b.style.left = (s.t0 / T) * W + "px";
+      b.style.width = Math.max(((s.t1 - s.t0) / T) * W, 40) + "px";
+      b.style.top = s.row * 38 + 14 + "px";
+    });
+  }
+  function obsUpdate() {
+    const W = track.clientWidth;
+    const now = (document.getElementById("obs-range").value / 100) * T;
+    playhead.style.left = (now / T) * W + "px";
+    let known = 0, running = 0;
+    OBS.forEach((s, i) => {
+      const done = s.t1 <= now;
+      bars[i].classList.toggle("known", done);
+      if (done) known++;
+      else if (s.t0 <= now) running++;
+    });
+    const rootKnown = OBS[0].t1 <= now;
+    const status = [];
+    status.push(`t=${now.toFixed(1)}s · phoenix has ${known}/${OBS.length} spans · ${running} in flight (invisible)`);
+    if (known === 0) status.push("trace does not exist yet — not in any list, not queryable");
+    else if (!rootKnown) status.push(`<span class="warn">trace renders as an orphan forest — root span hasn't ended; Trace.rootSpan → null</span>`);
+    else status.push("tree complete — but nothing marks it complete; a late span could still attach");
+    document.getElementById("obs-status").innerHTML = status.join("<br />");
+  }
+  obsLayout();
+  obsUpdate();
+  document.getElementById("obs-range").addEventListener("input", obsUpdate);
+  addEventListener("resize", () => { obsLayout(); obsUpdate(); });
+
+  // ---- flattening widget ---------------------------------------------------
+  const FLAT = {
+    code: `<span class="key">llm.input_messages</span> = [
+  { role: "system", content: "You are a support agent…" },
+  { role: "user",   content: "Where is my order?" },
+  { role: "assistant", tool_calls: [
+      { name: "lookup_order", arguments: { order_id: "A-1234" } }
+  ]},
+  { role: "tool",   content: "{ status: 'shipped', eta: '2026-07-05' }" }
+]`,
+    wire: `<span class="key">llm.input_messages.0.message.role</span>    = "system"
+<span class="key">llm.input_messages.0.message.content</span> = "You are a support agent…"
+<span class="key">llm.input_messages.1.message.role</span>    = "user"
+<span class="key">llm.input_messages.1.message.content</span> = "Where is my order?"
+<span class="key">llm.input_messages.2.message.role</span>    = "assistant"
+<span class="key">llm.input_messages.2.message.tool_calls.0.tool_call.function.name</span> = "lookup_order"
+<span class="key">llm.input_messages.2.message.tool_calls.0.tool_call.function.arguments</span> = "{\\"order_id\\": \\"A-1234\\"}"
+<span class="key">llm.input_messages.3.message.role</span>    = "tool"
+<span class="key">llm.input_messages.3.message.content</span> = "{ status: 'shipped', … }" <span class="dropped">← truncated at attribute size limit?</span>`,
+  };
+  const flatPre = document.getElementById("flat-pre");
+  flatPre.innerHTML = FLAT.code;
+  document.getElementById("flat-seg").addEventListener("modechange", (e) => {
+    flatPre.innerHTML = FLAT[e.detail];
+  });
+</script>
+<script src="shared.js"></script>
+</body>
+</html>
