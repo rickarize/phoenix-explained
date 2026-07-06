@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Part 2 · The evaluator becomes a row</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Serif:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="../style.css" />
+<style>
+  /* object graph (wireframe kit) */
+  .og { font-family: var(--sans); }
+  .og-stage { display: grid; gap: 8px; }
+  .og .box {
+    border: 1.5px dashed var(--baseline);
+    border-radius: 8px;
+    padding: 0.5rem 0.6rem;
+    background: var(--surface);
+    cursor: pointer;
+    text-align: left;
+    font-family: var(--sans);
+    color: inherit;
+    min-width: 0;
+    transition: border-color 0.15s ease, opacity 0.25s ease, background 0.15s ease;
+  }
+  .og .box:hover { border-color: var(--ink-3); }
+  .og .box.active { border-color: var(--accent); border-style: solid; background: var(--accent-wash); }
+  .og .box.dim { opacity: 0.22; }
+  .og .box.ghost { border-style: dotted; }
+  .og .bl { font-family: var(--mono); font-size: 0.64rem; font-weight: 600; color: var(--ink-2); letter-spacing: 0.02em; display: block; }
+  .og .bd { font-size: 0.66rem; color: var(--ink-3); line-height: 1.4; display: block; margin-top: 3px; }
+  .og-desc {
+    border-top: 1px solid var(--hairline);
+    margin-top: 1rem;
+    padding-top: 0.85rem;
+    font-family: var(--sans);
+    font-size: 0.85rem;
+    line-height: 1.55;
+    min-height: 6.5em;
+  }
+  .og-desc .t { font-weight: 600; display: block; margin-bottom: 0.2rem; }
+  .og-desc .t .m { font-family: var(--mono); font-size: 0.7rem; color: var(--accent); margin-left: 0.5em; font-weight: 500; }
+  @media (max-width: 700px) {
+    /* stack the graph; inline grid-template is ignored under flex */
+    .og-stage { display: flex; flex-direction: column; }
+  }
+  .og-mode {
+    font-family: var(--sans);
+    font-size: 0.8rem;
+    color: var(--ink-2);
+    background: var(--surface-sunken);
+    border: 1px solid var(--hairline);
+    border-radius: 6px;
+    padding: 0.5rem 0.8rem;
+    margin-bottom: 0.9rem;
+    line-height: 1.5;
+  }
+</style>
+</head>
+<body>
+<main>
+  <p class="eyebrow"><span class="k">part</span> = 2 / 5</p>
+  <h1>The evaluator becomes a row</h1>
+  <p class="dek">
+    For most of Phoenix's life, the evaluator was a Python function in your notebook, and
+    Phoenix stored only its verdicts. Over 2025–26 the function itself moved into the
+    database — prompt, output schema, sandbox, version history, binding — and the server
+    grew a daemon to run it. This part traces that migration and reads the new tables,
+    because they are the raw material for everything online evals will be built from.
+  </p>
+
+  <h2>Era one: the evaluator is your problem</h2>
+  <p>
+    The classic flow still works and still matters:
+    <code>run_experiment(dataset, task, evaluators=[…])</code> in the
+    <code>phoenix-client</code> package executes everything — task and judges — in
+    <em>your</em> process, and POSTs results to a server that is a passive store. An
+    evaluator here is any callable; the client inspects its signature and binds parameters
+    by name from a fixed menu — <code>input</code>, <code>output</code>,
+    <code>expected</code>, <code>reference</code>, <code>metadata</code>,
+    <code>example</code> — and coerces whatever it returns: a bool becomes score-plus-label,
+    a float a score, a string a label, a tuple all three
+    (<code>packages/phoenix-client/…/experiments/evaluators.py:86–149</code>). That
+    name-binding convention is worth flagging now, because Part&nbsp;3 shows the server
+    reinventing it deliberately: <em>an evaluator's parameter names are its input schema.</em>
+  </p>
+  <p>
+    Two deletions mark the era's end. In March–April 2026 Phoenix removed the
+    <code>/v1/evaluations</code> endpoint and its protobuf ingestion path entirely
+    (#12382, #12538). Until then, "an eval" was a distinct thing you could ship to
+    Phoenix, and the server stamped every arriving row <code>annotator_kind='LLM'</code>,
+    <code>identifier=''</code> for you. After it, <strong>evals stopped being an ingestion
+    type</strong>: an eval result is just an annotation (Part&nbsp;1), written through the
+    same endpoints as any other, with the caller stating its own
+    <code>annotator_kind</code>. One shape, as promised — achieved not by adding a
+    concept but by deleting one.
+  </p>
+
+  <h2>Era two: the evaluator is a row</h2>
+  <p>
+    Meanwhile the evaluator itself became data. The migration
+    (<code>02463bd83119_add_evaluators.py</code>, October 2025) created a polymorphic base
+    table and three kind tables:
+  </p>
+  <dl class="defs">
+    <div>
+      <dt>evaluators<span class="tag tag--first-class">base</span></dt>
+      <dd><code>kind ∈ {'LLM','CODE','BUILTIN'}</code>, a <strong>globally unique name</strong>, description, owner (<code>models.py:2712–2741</code>). The registry entry; joined-table polymorphism hangs the specifics below.</dd>
+    </div>
+    <div>
+      <dt>llm_evaluators<span class="tag tag--convention">LLM</span></dt>
+      <dd>Owns no prompt text. It points at the <strong>prompt hub</strong> — <code>prompt_id</code> with <code>ondelete="RESTRICT"</code> (you cannot delete a prompt an evaluator depends on) plus an optional version <em>tag</em> pin (<code>models.py:2744–2757</code>). Output schema: a list of <strong>categorical</strong> configs only — labels with optional scores (<code>:2761–2763</code>).</dd>
+    </div>
+    <div>
+      <dt>code_evaluators<span class="tag tag--convention">CODE</span></dt>
+      <dd>Python or TypeScript source, executed in a pluggable sandbox (WASM, E2B, Daytona, Vercel, Deno, Modal — <code>models.py:175</code>), with source <strong>versioned append-only</strong> in a separate table (<code>:2893–2921</code>) and any output config type, numeric included (<code>:2858</code>).</dd>
+    </div>
+    <div>
+      <dt>builtin_evaluators<span class="tag tag--derived">BUILTIN</span></dt>
+      <dd>A database <em>reflection</em> of an in-memory registry (exact match, contains, regex, Levenshtein, JSON distance), re-synced at startup (<code>models.py:2924–2967</code>). Rows that exist so bindings have something to point at.</dd>
+    </div>
+  </dl>
+  <p>
+    Three details here are architecture, not bookkeeping. First, the LLM evaluator's
+    delegation to the prompt hub means judge prompts get the full prompt-management
+    treatment — versions, tags, playground testability — and the internal spec is explicit
+    about the intended workflow: iterate on the judge's prompt, benchmark it with an
+    experiment, then <em>promote it by tag</em>, and the evaluator picks it up. The judge
+    is itself an LLM task under test. Second, the categorical-only restriction on LLM
+    outputs is a quiet statement of eval philosophy: LLM judges classify; numbers come from
+    code. Third, code evaluators are append-only — every edit is a new version row —
+    which will matter in Part&nbsp;4, where "which version produced this verdict?" becomes
+    a queue-deduplication key.
+  </p>
+
+  <h2>The binding: a global machine, locally adapted</h2>
+  <p>
+    An evaluator row is deliberately abstract — a function with named inputs. To run, it
+    must be <em>bound</em> to a data source, and that's a separate row:
+    <code>dataset_evaluators</code> (<code>models.py:2970–3010</code>) joins one evaluator
+    to one dataset and carries everything local to the pairing:
+  </p>
+  <ul>
+    <li>a per-binding <strong>name</strong>, unique within the dataset — the name the resulting annotations will carry;</li>
+    <li>an optional <strong>output-config override</strong> — same judge, stricter rubric here;</li>
+    <li>an <strong>input mapping</strong>, NOT NULL — literals plus a restricted-JSONPath <code>path_mapping</code> from the evaluator's parameter names into the data's shape (<code>src/phoenix/db/types/evaluators.py:251–253</code>; Part&nbsp;3 is entirely about this object);</li>
+    <li>and a <strong><code>project_id</code></strong>, NOT NULL, <code>RESTRICT</code> — the project that will receive the <em>judge's own traces</em>.</li>
+  </ul>
+  <p>
+    This is the "mapping layer" in the series subtitle, and it's the piece that makes
+    "global evaluator" a coherent idea at all: the evaluator carries the judgment; the
+    binding carries the adaptation. When project evaluators arrive (Part&nbsp;4), the spec
+    describes their attachment row as this table plus what a firehose needs — target type,
+    filter, sampling rate, readiness — which is why it's worth internalizing now.
+  </p>
+
+  <figure class="widget breakout og">
+    <div class="widget__head">
+      <span class="widget__title">The evaluator object graph</span>
+      <div class="seg" id="og-seg" role="group" aria-label="Regime">
+        <button data-mode="client" aria-pressed="true">Era 1 · client-driven</button>
+        <button data-mode="server" aria-pressed="false">Era 2 · server-resident</button>
+        <button data-mode="online" aria-pressed="false">Proposed · project attachment</button>
+      </div>
+    </div>
+    <div class="widget__body">
+      <div class="og-mode" id="og-mode"></div>
+      <div class="og-stage" id="og-stage"></div>
+      <div class="og-desc" id="og-desc"></div>
+    </div>
+    <figcaption>
+      Click any box for what it stores and where it lives. The same result tables anchor
+      all three regimes — what moves between eras is where the evaluator itself lives, and
+      what it's bound to.
+    </figcaption>
+  </figure>
+
+  <h2>Execution: a daemon with table manners</h2>
+  <p>
+    Server-resident evaluators are run by the <code>ExperimentRunner</code> daemon
+    (<code>src/phoenix/server/daemons/experiment_runner.py</code>) against
+    <code>experiment_jobs</code> — a jobs table whose primary key <em>is</em> the experiment
+    id, with a type (<code>PROMPT</code> runs a task then evals;
+    <code>EVAL_ONLY</code> "no task, just run evaluators against existing runs"), a status
+    machine, and multi-replica coordination columns: <code>claimed_by</code>,
+    <code>claimed_at</code>, heartbeats, cooldowns (<code>models.py:1731–1782</code>).
+    Replicas claim jobs by atomic update, heartbeat while working, and recover each other's
+    orphans. Work dispatch prioritizes evals over retries over tasks, and every step is
+    logged to structured per-run, per-evaluator log tables. Two properties deserve
+    emphasis because Part&nbsp;4 leans on them:
+  </p>
+  <ul>
+    <li><strong>The lease pattern is proven in-house.</strong> Claim-by-CAS, heartbeat, orphan recovery — the coordination shape online evals need already runs in production, one table over.</li>
+    <li><strong>The LLM plumbing is shared.</strong> A server-side judge speaks through the playground's client stack — same providers, same credentials. The evaluator didn't grow its own inference path; it borrowed the one users already trust.</li>
+  </ul>
+
+  <h2>The results table teaches the philosophy</h2>
+  <p>
+    Wherever an evaluator runs — your notebook, the daemon, the playground's streaming
+    runs — its verdict lands in <code>experiment_run_annotations</code>. Compare it to the
+    uniform annotation shape of Part&nbsp;1:
+  </p>
+  <table class="cmp">
+    <thead>
+      <tr><th>Column</th><th>span_annotations</th><th>experiment_run_annotations</th><th>What the difference says</th></tr>
+    </thead>
+    <tbody>
+      <tr><td class="mono">name, label, score, explanation, metadata</td><td>✓</td><td>✓</td><td>One verdict shape, everywhere.</td></tr>
+      <tr><td class="mono">identifier / source / user_id</td><td>✓</td><td>✗</td><td>No humans here, no doors, no coexistence problem: uniqueness is simply <code>(run, name)</code>.</td></tr>
+      <tr><td class="mono">error</td><td>✗</td><td>✓</td><td><strong>A judge that crashes is a result.</strong> The API requires result <em>or</em> error; failures are rows, not absences.</td></tr>
+      <tr><td class="mono">trace_id (own)</td><td>✗</td><td>✓</td><td>The judge's <em>own reasoning trace</em>, distinct from the task's trace.</td></tr>
+      <tr><td class="mono">start_time / end_time</td><td>✗</td><td>✓</td><td>Evaluation latency is measured. Judges are workloads.</td></tr>
+    </tbody>
+  </table>
+  <p>
+    And one non-column fact that surprises most people: <strong>experiment eval results
+    never flow back onto spans.</strong> The eval endpoints write
+    <code>ExperimentRunAnnotation</code> rows and nothing else; the experiment's task
+    traces live in an auto-created project (<code>Experiment-&lt;hex&gt;</code>), joined by
+    a <em>string</em> trace id that tolerates the trace never arriving. The experiment
+    world and the tracing world are linked by reference, not by writes. Online evals
+    (Part&nbsp;4) invert exactly this: their entire point is to write into the
+    span/trace/session annotation tables that experiments deliberately leave alone.
+  </p>
+
+  <h2>The loop: judges are traced</h2>
+  <p>
+    Every server-side evaluator execution is itself traced — into the binding's own
+    project, inspectable span by span, with the eval row's <code>trace_id</code> pointing
+    at it. The UI already leans on this: each evaluator detail page has a Spans tab; each
+    experiment cell offers "view evaluation trace." The spec takes the loop further:
+    annotate the judge's traces, collect corrected verdicts, and use them to train the next
+    version of the judge. Path 1 feeds path 2 feeds path 1. The companion series worried
+    about what happens when agents watch agents; here it's institutionalized — with the
+    pleasant consequence that every skeptical question you can ask about your application
+    ("what did it actually do?") can be asked of your evaluator, in the same UI.
+  </p>
+
+  <div class="callout">
+    <span class="label">part 2 in one paragraph</span>
+    Phoenix deleted "the eval" as an ingestion type and grew "the evaluator" as a stored
+    object: a globally named judgment machine (LLM prompts in the prompt hub, code in
+    sandboxes with append-only versions, builtins from a registry) that runs only through a
+    binding — name, output override, input mapping, judge-trace project — currently
+    pointable at exactly one kind of data source: a dataset. Its verdicts land in a results
+    table that treats errors and judge-traces as first-class and never touches your spans.
+    Every piece of that sentence except "dataset" survives contact with online evals; the
+    next two parts are about the binding's mapping layer and about what happens when the
+    data source becomes a firehose.
+  </div>
+</main>
+
+<script>
+  // ---- object graph ----------------------------------------------------------
+  const BOXES = [
+    { key: "client", area: "client", label: "YOUR PYTHON PROCESS", body: "run_experiment(dataset, task, evaluators=[fn, …]) — judges are callables; nothing persisted about them" },
+    { key: "base", area: "base", label: "evaluators", body: "kind ∈ LLM/CODE/BUILTIN · globally unique name · the registry row" },
+    { key: "kinds", area: "kinds", label: "llm_ / code_ / builtin_evaluators", body: "prompt-hub pointer + categorical outputs · sandboxed versioned source · registry reflection" },
+    { key: "datasets", area: "datasets", label: "datasets", body: "examples: {input, output, metadata} — versioned, append-only ledger" },
+    { key: "binding", area: "binding", label: "dataset_evaluators (binding)", body: "per-binding name · output override · input_mapping (NOT NULL) · project_id for judge traces" },
+    { key: "judgeproj", area: "judgeproj", label: "JUDGE-TRACE PROJECT", body: "the evaluator's own executions, traced; eval rows point at them via trace_id" },
+    { key: "jobs", area: "jobs", label: "experiment_jobs + runner daemon", body: "type PROMPT | EVAL_ONLY · claimed_by/claimed_at leases · heartbeats · cooldowns" },
+    { key: "runs", area: "runs", label: "experiment_runs", body: "one row per (example, repetition): task output, latency, error, string trace_id" },
+    { key: "results", area: "results", label: "experiment_run_annotations", body: "the verdict sink: (run, name) unique · error is a result · judge trace_id" },
+    { key: "liveproj", area: "liveproj", label: "PROJECTS — live telemetry", body: "spans / traces / sessions arriving over OTLP; nobody triggers evals from here today", ghost: true },
+    { key: "pxeval", area: "pxeval", label: "project_evaluators (proposed)", body: "binding + target type + filter + sampling rate + readiness + enabled — spec'd, unshipped", ghost: true },
+    { key: "annrows", area: "annrows", label: "span/trace/session_annotations", body: "Part 1's tables — where online verdicts would land, next to human ones", ghost: true },
+  ];
+  const DESC = {
+    client: ["Your Python process", "packages/phoenix-client", "Era 1's evaluator: any callable. Parameters bind by name (input, output, expected, metadata, …); return values are coerced (bool→score+label, float→score, tuple→all three). The server never sees the function — only the verdicts it POSTs to /v1/experiment_evaluations. Reproducibility is a notebook property, which is the era's whole weakness."],
+    base: ["evaluators — the base row", "models.py:2712", "Joined-table polymorphism on kind ∈ {LLM, CODE, BUILTIN}; a globally unique name; an owner. Being globally named is the point: one 'hallucination' judge, defined once, reused everywhere — if and only if something adapts it to each data source. That something is the binding."],
+    kinds: ["The three kinds", "models.py:2744, 2837, 2924", "LLM: no prompt text of its own — a RESTRICT pointer into the prompt hub plus an optional version-tag pin; outputs restricted to categorical configs (judges classify; code counts). CODE: Python/TypeScript source, versioned append-only, run in a pluggable sandbox (WASM/E2B/Daytona/Vercel/Deno/Modal). BUILTIN: a startup-synced reflection of the in-memory registry."],
+    datasets: ["datasets", "models.py:1297", "The data-at-rest source: examples whose content is versioned revisions of {input, output, metadata} dicts. Free-form by design — which is exactly why bindings need a mapping layer to connect example fields to evaluator parameters."],
+    binding: ["dataset_evaluators — the binding", "models.py:2970", "The adapter between a global machine and a local shape: per-dataset name (what annotations get called), optional output-config override, a NOT NULL input mapping (literals + restricted JSONPath), and the project that receives the judge's own traces. Structurally, the closest existing ancestor of the proposed project attachment."],
+    judgeproj: ["The judge-trace project", "dataset_evaluators.project_id (RESTRICT)", "Every server-side evaluation is itself traced here. RESTRICT on delete: you can't drop a project that holds a judge's evidence. This is the observability loop closing — the evaluator is an LLM app, monitored by the same product it serves."],
+    jobs: ["experiment_jobs + the runner", "models.py:1731; daemons/experiment_runner.py", "The execution substrate: a jobs row per experiment (PROMPT = task then evals; EVAL_ONLY = evals over existing runs), claimed by replicas via atomic update, heartbeated, orphan-recovered. Dispatch priority: evals > retries > tasks. The lease machinery online evals will need already exists here."],
+    runs: ["experiment_runs", "models.py:1634", "One row per (example, repetition): the task's output, timing, token counts, error — and a string trace_id joined by reference, tolerant of the trace never being ingested. The unit of account that evaluator verdicts attach to."],
+    results: ["experiment_run_annotations", "models.py:1678", "The sink. Verdict shape from Part 1, minus identifier/source/user (machines only; unique on (run, name)), plus error (a crashed judge is a result, not an absence), the judge's own trace_id, and measured latency. Nothing written here ever propagates to span_annotations."],
+    liveproj: ["Projects — live telemetry", "proposed context", "The firehose: spans arriving over OTLP, traces and sessions derived from them. Today the ingestion path's only side effect is cache invalidation — there is no hook from 'span stored' to 'evaluate something' anywhere on main."],
+    pxeval: ["project_evaluators — proposed", "internal_docs/specs/online-evals.md", "The spec'd attachment: an existing evaluator definition + target type (span|trace|session) + filter + input mapping + sampling rate + readiness (idle periods for traces/sessions) + enabled flag. Deliberately not a new evaluator type — a new binding type. Parts 4 and 5 examine what it must add beyond the dataset binding."],
+    annrows: ["span/trace/session_annotations", "models.py:1141, 1181, 1260", "Where online verdicts would land — the same tables, rails, filters, and summaries that hold human judgment. The identity key (name, target, identifier) provides re-evaluation semantics for free: derive the identifier from the attachment, and 'the latest evaluation wins' is just Part 1's upsert."],
+  };
+  const MODES = {
+    client: {
+      active: ["client", "datasets", "runs", "results"],
+      note: "<b>Era 1 (still supported):</b> the evaluator is a callable in your process. The server stores datasets, runs, and verdicts — and knows nothing about the judge that produced them. Reusing a judge means sharing a .py file.",
+      grid: `"client datasets ." auto "runs results ." auto / 1fr 1fr 1fr`,
+    },
+    server: {
+      active: ["base", "kinds", "datasets", "binding", "judgeproj", "jobs", "runs", "results"],
+      note: "<b>Era 2 (shipped in this codebase):</b> the evaluator is a stored, versioned, globally named object; the binding adapts it to a dataset; a lease-coordinated daemon executes it; its own reasoning is traced. Same sink as era 1.",
+      grid: `"base kinds judgeproj" auto "datasets binding jobs" auto "runs results ." auto / 1fr 1fr 1fr`,
+    },
+    online: {
+      active: ["base", "kinds", "liveproj", "pxeval", "annrows", "judgeproj"],
+      note: "<b>Proposed:</b> the same stored evaluators, bound to projects instead of datasets. New in the binding: target type, filter, sampling, readiness. New in the sink: verdicts land in Part 1's annotation tables, beside human ones. Ghost boxes are spec, not code.",
+      grid: `"base kinds judgeproj" auto "liveproj pxeval annrows" auto / 1fr 1fr 1fr`,
+    },
+  };
+
+  const stage = document.getElementById("og-stage");
+  const desc = document.getElementById("og-desc");
+  const modeEl = document.getElementById("og-mode");
+  BOXES.forEach((b) => {
+    const e = document.createElement("button");
+    e.className = "box" + (b.ghost ? " ghost" : "");
+    e.dataset.key = b.key;
+    e.style.gridArea = b.area;
+    e.innerHTML = `<span class="bl">${b.label}</span><span class="bd">${b.body}</span>`;
+    e.addEventListener("click", () => {
+      stage.querySelectorAll(".box").forEach((x) => x.classList.toggle("active", x === e));
+      const [t, m, body] = DESC[b.key];
+      desc.innerHTML = `<span class="t">${t}<span class="m">${m}</span></span>${body}`;
+    });
+    stage.appendChild(e);
+    b.el = e;
+  });
+  function ogRender(mode) {
+    const m = MODES[mode];
+    stage.style.grid = m.grid;
+    modeEl.innerHTML = m.note;
+    BOXES.forEach((b) => {
+      const on = m.active.includes(b.key);
+      b.el.classList.toggle("dim", !on);
+      b.el.style.display = "";
+    });
+    // hide boxes not in this mode's grid template to avoid implicit-row leftovers
+    BOXES.forEach((b) => {
+      if (!m.grid.includes(b.area)) b.el.style.display = "none";
+    });
+    desc.innerHTML = `<span class="t">Click a box<span class="m">stores · file:line</span></span>Select any box above for what it stores and why it exists.`;
+    stage.querySelectorAll(".box").forEach((x) => x.classList.remove("active"));
+  }
+  ogRender("client");
+  document.getElementById("og-seg").addEventListener("modechange", (e) => ogRender(e.detail));
+</script>
+<script src="shared.js"></script>
+</body>
+</html>

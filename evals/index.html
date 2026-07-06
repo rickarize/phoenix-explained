@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>The Second Write Path — a field guide to Phoenix's judgment layer</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Serif:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="../style.css" />
+<style>
+  /* ---- the writers widget ---- */
+  .wrow { font-family: var(--mono); font-size: 0.78rem; line-height: 1.9; }
+  .wrow .grp {
+    border: 1px solid var(--hairline);
+    border-radius: 8px;
+    padding: 0.6rem 0.9rem;
+    margin-bottom: 0.7rem;
+    background: var(--surface-sunken);
+    position: relative;
+  }
+  .wrow .grp .g {
+    position: absolute;
+    top: -0.62rem;
+    left: 0.7rem;
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+    border-radius: 999px;
+    padding: 0 0.55rem;
+    font-family: var(--sans);
+    font-size: 0.62rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--ink-3);
+  }
+  .wrow .k { color: var(--ink-3); }
+  .wrow .v { color: var(--ink); font-weight: 500; }
+  .wrow .v.hot { color: var(--accent); font-weight: 600; }
+  .wrow .v.na { color: var(--ink-3); font-style: italic; font-weight: 400; }
+  .wrow .v.warn { color: var(--kind-tool); font-weight: 600; }
+  .wnote {
+    font-family: var(--sans);
+    font-size: 0.8rem;
+    color: var(--ink-2);
+    border-left: 2px solid var(--baseline);
+    padding-left: 0.9rem;
+    min-height: 3.6em;
+  }
+  .wnote b { color: var(--ink); }
+
+  /* series map */
+  .toc { display: grid; grid-template-columns: 1fr 1fr; gap: 0.8rem; margin: 1.75rem 0; }
+  @media (max-width: 640px) { .toc { grid-template-columns: 1fr; } }
+  .toc a {
+    display: block;
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+    border-radius: 10px;
+    padding: 1rem 1.15rem;
+    text-decoration: none;
+    color: var(--ink);
+  }
+  .toc a:hover { border-color: var(--accent); }
+  .toc .n { font-family: var(--mono); font-size: 0.72rem; color: var(--accent); display: block; margin-bottom: 0.3rem; }
+  .toc .t { font-family: var(--sans); font-weight: 600; font-size: 0.98rem; display: block; margin-bottom: 0.3rem; letter-spacing: -0.01em; }
+  .toc .d { font-family: var(--sans); font-size: 0.82rem; color: var(--ink-2); line-height: 1.5; display: block; }
+</style>
+</head>
+<body>
+<main>
+  <p class="eyebrow"><span class="k">series</span> = a field guide to Phoenix's judgment layer</p>
+  <h1>The second write path</h1>
+  <p class="dek">
+    Phoenix ingests telemetry it is forbidden to edit. Everything Phoenix itself has to say
+    about your system — every human verdict, every LLM-judge score, every experiment result —
+    lands in a second, mutable write path: the annotation. This series is about that path,
+    the machines being built to write into it, and the design questions now open about what
+    those machines may read and what they may mark.
+  </p>
+
+  <p>
+    The <a href="../index.html">companion series</a> ended on a claim: Phoenix stores exactly
+    one honest object, the immutable span, and derives everything else. That was a story
+    about <em>facts</em> — records of what happened, produced by someone else's process,
+    arriving over a protocol that guarantees Phoenix will never change them. But an
+    observability tool that only restates facts is a very expensive
+    <code>SELECT&nbsp;*</code>. The product's actual job is to help you decide whether what
+    happened was any <em>good</em> — and "good" is not an attribute on any span. It has to
+    be written down somewhere, by someone, after the fact.
+  </p>
+  <p>
+    So the database has a second half, with opposite physics. Compare the two write paths:
+  </p>
+
+  <table class="cmp">
+    <thead>
+      <tr><th></th><th>Path 1 — telemetry</th><th>Path 2 — judgment</th></tr>
+    </thead>
+    <tbody>
+      <tr><td><strong>What arrives</strong></td><td>spans (facts: this ran, took 3.2s, returned this)</td><td>annotations (opinions: this was correct, 0.91 relevant, "wrong tool")</td></tr>
+      <tr><td><strong>Producer</strong></td><td>the application, via OTLP — third person</td><td>humans, scripts, and evaluators — first person</td></tr>
+      <tr><td><strong>Mutability</strong></td><td>immutable, append-only</td><td>mutable by design; updated, overwritten, deleted</td></tr>
+      <tr><td><strong>On conflict</strong></td><td>conflicts can't happen (unique span_id)</td><td>a whole policy: <code>ON CONFLICT DO UPDATE</code> on an identity key (Part&nbsp;1)</td></tr>
+      <tr><td><strong>Schema authority</strong></td><td>OTel + OpenInference conventions — promises, not guarantees</td><td>annotation configs — hints, not validation (Part&nbsp;1)</td></tr>
+      <tr><td><strong>Who scales it</strong></td><td>your traffic</td><td>evaluators — the machines this series is about</td></tr>
+    </tbody>
+  </table>
+
+  <p>
+    The remarkable thing — and the architectural decision this series keeps returning to —
+    is that <strong>every kind of judgment in Phoenix converges on one row shape</strong>:
+    a <code>name</code>, an optional <code>label</code>, an optional <code>score</code>, an
+    optional <code>explanation</code>, a metadata bag, and a set of provenance stamps saying
+    who wrote it and how. A human clicking thumbs-down, a pandas dataframe of eval results,
+    an experiment's LLM judge, and the proposed online evaluators all produce this row.
+    They differ only in their stamps — and in one quietly consequential field called
+    <code>identifier</code>. Try the writers:
+  </p>
+
+  <figure class="widget breakout">
+    <div class="widget__head">
+      <span class="widget__title">Every verdict, one shape</span>
+      <div class="seg" id="w-seg" role="group" aria-label="Writer">
+        <button data-mode="human" aria-pressed="true">Human in UI</button>
+        <button data-mode="sdk" aria-pressed="false">Script via API</button>
+        <button data-mode="note" aria-pressed="false">Note</button>
+        <button data-mode="exp" aria-pressed="false">Experiment evaluator</button>
+        <button data-mode="online" aria-pressed="false">Project evaluator*</button>
+      </div>
+    </div>
+    <div class="widget__body">
+      <div class="wrow" id="w-row"></div>
+      <div class="wnote" id="w-note"></div>
+    </div>
+    <figcaption>
+      *proposed — spec'd but unshipped as of July 2026. The verdict block barely changes
+      across writers; the provenance block is where the writers differ, and the address
+      block is where one of them turns out to live in a different table entirely.
+    </figcaption>
+  </figure>
+
+  <p>
+    An <strong>evaluator</strong>, in this vocabulary, is a machine that turns path-1 rows
+    into path-2 rows: it reads telemetry (or dataset examples) and writes judgments, at a
+    scale and regularity no human review process reaches. Phoenix's evaluator has been
+    migrating for a year — from a Python function running in the user's notebook, to a
+    first-class server-side object with a stored prompt, a typed output schema, and a
+    binding layer that maps data into it (Parts&nbsp;2–3). Today that machine runs only
+    against <em>data at rest</em>: datasets and experiments. The current design work —
+    "project evaluators," online evals, backfill — is about pointing it at the live span
+    firehose (Part&nbsp;4), which is where the open questions get interesting: what should
+    an evaluator be allowed to read, what should it be allowed to mark, and what happens to
+    cost and legibility when those two scopes stop being the same thing (Part&nbsp;5).
+  </p>
+  <p>
+    One more loop worth noticing before the parts begin: the judges are themselves traced.
+    Every server-side evaluator execution produces spans in a project of its own; every
+    experiment eval row records the trace id of the judge's <em>own</em> reasoning; those
+    traces can be annotated in turn, and the spec explicitly imagines correcting a judge's
+    verdicts and training its successor on the corrections. The second write path feeds the
+    first. It's spans all the way down here, too.
+  </p>
+
+  <h2>The series</h2>
+  <nav class="toc" aria-label="Parts">
+    <a href="annotations.html"><span class="n">part 1</span><span class="t">Judgment as a row</span>
+      <span class="d">The annotation's anatomy, the (name, target, identifier) identity key that is secretly the whole conflict policy, and why annotation configs validate nothing.</span></a>
+    <a href="evaluators.html"><span class="n">part 2</span><span class="t">The evaluator becomes a row</span>
+      <span class="d">From ephemeral Python functions to stored LLM/code/builtin evaluators, the dataset binding with its mapping layer, and the experiment results table that never touches a span.</span></a>
+    <a href="construction.html"><span class="n">part 3</span><span class="t">Building a judge in the browser</span>
+      <span class="d">The construction UI, read closely: the playground-as-prompt-editor, the output config that is an annotation config wearing a different name, and the input mapping bench.</span></a>
+    <a href="online.html"><span class="n">part 4</span><span class="t">The project is a firehose</span>
+      <span class="d">Online evals as a delivery problem: filters, deterministic sampling, idle-based readiness, the work queue, visible skips, and backfill as a first-class second producer.</span></a>
+    <a href="scopes.html"><span class="n">part 5</span><span class="t">What may the judge read, and what may it mark?</span>
+      <span class="d">Ingestion scope vs. annotation scope, the redundant-tool-fire example that needs both, and the clobbering problem — read amplification, priced and mitigated.</span></a>
+  </nav>
+
+  <div class="aside">
+    <p style="margin: 0">
+      <strong>Audience note.</strong> Written for people designing or building Phoenix's
+      evaluation layer. It assumes the span/trace/session model (or the
+      <a href="../index.html">companion series</a>) and cites code —
+      <code>src/phoenix/...</code> file and line as of commit <code>2f7ea73a6</code> on
+      <code>main</code>, July 2026. Where a claim comes from an internal spec or an
+      unmerged branch rather than shipped code, it says so inline; treat those claims as a
+      snapshot of a moving conversation, not a commitment.
+    </p>
+  </div>
+</main>
+
+<script>
+  // ---- writers widget -------------------------------------------------------
+  const F = (k, v, cls = "v") => `<span class="k">${k}=</span><span class="${cls}">${v}</span>`;
+  const WRITERS = {
+    human: {
+      verdict: [F("name", '"correctness"'), F("label", '"correct"'), F("score", "1.0"), F("explanation", '"checked the order db myself"')],
+      prov: [F("annotator_kind", "'HUMAN'", "v hot"), F("source", "'APP'", "v hot"), F("identifier", "'px-app:VXNlcjox'", "v hot"), F("user_id", "1 (alice)")],
+      addr: [F("table", "span_annotations"), F("unique key", "(name, span_rowid, identifier)")],
+      note: `Alice, in the span editor. The composer autosaves (500&nbsp;ms debounce, no Save button) and stamps <b>HUMAN / APP</b> plus a per-user identifier — <code>px-app:&lt;her global id&gt;</code> — so her verdict occupies <b>her own row</b>. Bob can disagree in his; both persist. Editing patches her row; clearing the value deletes it.`,
+    },
+    sdk: {
+      verdict: [F("name", '"hallucination"'), F("label", '"factual"'), F("score", "0.98"), F("explanation", '"grounded in retrieved docs"')],
+      prov: [F("annotator_kind", "'LLM'", "v hot"), F("source", "'API'", "v hot"), F("identifier", "''  ← empty", "v warn"), F("user_id", "api-key user")],
+      addr: [F("table", "span_annotations"), F("unique key", "(name, span_rowid, identifier)")],
+      note: `A script posting eval results — <code>log_span_annotations_dataframe(..., annotator_kind="LLM")</code>. REST always stamps <b>API</b>, and the identifier defaults to the <b>empty string</b>: one machine verdict per name per span, and re-sending <b>overwrites</b> it. That default is a policy decision wearing a default's clothing — Part&nbsp;1.`,
+    },
+    note: {
+      verdict: [F("name", '"note"  ← reserved', "v warn"), F("label", "∅", "v na"), F("score", "∅", "v na"), F("explanation", '"stale order db — see #4231"')],
+      prov: [F("annotator_kind", "'HUMAN'"), F("source", "'APP'"), F("identifier", "'px-span-note:9f3e…'", "v hot"), F("user_id", "1 (alice)")],
+      addr: [F("table", "span_annotations"), F("unique key", "(name, span_rowid, identifier)")],
+      note: `Notes are annotations in disguise: the name <code>"note"</code> is reserved (writes with it are rejected on the normal endpoints), and each note mints a fresh UUID identifier — so notes <b>append forever</b> instead of upserting. Same table, same shape, opposite conflict behavior, achieved purely by choosing identifiers.`,
+    },
+    exp: {
+      verdict: [F("name", '"Correctness"'), F("label", '"incorrect"'), F("score", "0.0"), F("explanation", '"cited the wrong section"')],
+      prov: [F("annotator_kind", "'LLM'"), F("source", "∅ — column doesn't exist", "v na"), F("identifier", "∅ — column doesn't exist", "v na"), F("error", "NULL", "v hot") + " · " + F("trace_id", "'a3f9…' (the judge's own trace)", "v hot")],
+      addr: [F("table", "experiment_run_annotations", "v warn"), F("unique key", "(experiment_run_id, name)")],
+      note: `The outlier. Experiment evaluator results live in <b>their own table</b> — no source, no identifier, no user, but two columns the others lack: <b>error</b> (a judge that crashes is still a result) and a <b>trace_id pointing at the judge's own execution trace</b>. One verdict per evaluator name per run, and nothing here ever flows back onto the task's spans — Part&nbsp;2.`,
+    },
+    online: {
+      verdict: [F("name", '"task_success"'), F("label", '"failed"'), F("score", "0.0"), F("explanation", '"user asked twice, never got tracking link"')],
+      prov: [F("annotator_kind", "'LLM'"), F("source", "'API'"), F("identifier", "derived: evaluator + attachment + artifact", "v hot"), F("user_id", "∅", "v na")],
+      addr: [F("table", "trace_annotations (or span_/session_)"), F("unique key", "(name, trace_rowid, identifier)")],
+      note: `<b>Proposed</b> (spec'd July 2026, unshipped). Project evaluators write ordinary span/trace/session annotations — landing in the same rails, filters, and summaries humans use. The plan is to <b>derive</b> the identifier from the evaluator config and attachment point, so re-evaluating an artifact replaces its verdict idempotently while distinct evaluators coexist. The whole mechanism is Part&nbsp;1's key, reused — Parts&nbsp;4–5.`,
+    },
+  };
+
+  const wrowEl = document.getElementById("w-row");
+  const wnoteEl = document.getElementById("w-note");
+  function wRender(mode) {
+    const w = WRITERS[mode];
+    wrowEl.innerHTML = `
+      <div class="grp"><span class="g">the verdict</span>${w.verdict.join(" &nbsp; ")}</div>
+      <div class="grp"><span class="g">the provenance</span>${w.prov.join(" &nbsp; ")}</div>
+      <div class="grp"><span class="g">the address</span>${w.addr.join(" &nbsp; ")}</div>`;
+    wnoteEl.innerHTML = w.note;
+  }
+  wRender("human");
+  document.getElementById("w-seg").addEventListener("modechange", (e) => wRender(e.detail));
+</script>
+<script src="shared.js"></script>
+</body>
+</html>

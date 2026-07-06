@@ -1,0 +1,440 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Part 4 · The project is a firehose</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Serif:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="../style.css" />
+<style>
+  /* hash strip */
+  .hs { font-family: var(--sans); }
+  .hs-row { position: relative; height: 46px; margin-bottom: 0.4rem; }
+  .hs-row .lbl { position: absolute; left: 0; top: 0; font-family: var(--mono); font-size: 0.68rem; color: var(--ink-2); }
+  .hs-track { position: absolute; left: 0; right: 0; top: 20px; height: 18px; border: 1px solid var(--hairline); border-radius: 4px; background: var(--surface-sunken); }
+  .hs-dot { position: absolute; top: 24px; width: 8px; height: 10px; border-radius: 2px; background: var(--baseline); transition: background 0.15s ease; }
+  .hs-dot.in { background: var(--kind-agent); }
+  .hs-thresh { position: absolute; top: 16px; width: 2px; height: 26px; background: var(--kind-tool); transition: left 0.1s linear; }
+  .hs-thresh::after { content: attr(data-r); position: absolute; top: -1.05rem; left: -1ch; font-family: var(--mono); font-size: 0.64rem; color: var(--kind-tool); }
+  .hs input[type="range"] { width: 100%; accent-color: var(--accent); }
+  .hs-meta { font-family: var(--mono); font-size: 0.72rem; color: var(--ink-2); margin-top: 0.5rem; line-height: 1.6; }
+  .hs-meta b { color: var(--ink); }
+
+  /* queue sim */
+  .qs { font-family: var(--sans); }
+  .qs-controls { display: flex; align-items: center; gap: 0.7rem; flex-wrap: wrap; margin-bottom: 0.9rem; }
+  .qs-controls button {
+    font-family: var(--sans); font-size: 0.78rem; font-weight: 600;
+    border: 1px solid var(--hairline); background: var(--surface); color: var(--ink);
+    border-radius: 8px; padding: 0.4rem 0.9rem; cursor: pointer;
+  }
+  .qs-controls button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent-ink); }
+  .qs-controls button:disabled { opacity: 0.35; cursor: default; }
+  .qs-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+  @media (max-width: 760px) { .qs-grid { grid-template-columns: 1fr; } }
+  .qs h4 { font-family: var(--mono); font-size: 0.66rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: var(--ink-3); margin: 0 0 0.45rem; }
+  .qs-log, .qs-units, .qs-ann {
+    font-family: var(--mono); font-size: 0.7rem; line-height: 1.75;
+    background: var(--surface-sunken); border: 1px solid var(--hairline);
+    border-radius: 6px; padding: 0.55rem 0.75rem; min-height: 9.5em; max-height: 15em; overflow-y: auto;
+  }
+  .qs .skip { color: var(--ink-3); }
+  .qs .match { color: var(--kind-agent); }
+  .qs .idle { color: var(--kind-llm); font-weight: 600; }
+  .qs .st-PENDING { color: var(--kind-tool); font-weight: 600; }
+  .qs .st-RUNNING { color: var(--kind-llm); font-weight: 600; }
+  .qs .st-DONE { color: var(--status-good); font-weight: 600; }
+  .qs .over { color: var(--kind-tool); font-weight: 600; }
+  .qs-counters { font-family: var(--mono); font-size: 0.72rem; color: var(--ink-2); border-top: 1px solid var(--hairline); margin-top: 0.9rem; padding-top: 0.6rem; }
+  .qs-counters b { color: var(--ink); }
+</style>
+</head>
+<body>
+<main>
+  <p class="eyebrow"><span class="k">part</span> = 4 / 5</p>
+  <h1>The project is a firehose</h1>
+  <p class="dek">
+    Online evals change nothing about the evaluator and nothing about the annotation. What
+    changes is delivery: the data source stops being a table you point at and becomes a
+    stream that points at you. This part reads the current design work — a spec on main, a
+    deeper rework and a queue spike on branches — as five distinct hard problems, plus the
+    one the spec explicitly defers: backfill.
+  </p>
+
+  <div class="aside">
+    <p style="margin: 0">
+      <strong>Status, honestly.</strong> On <code>main</code> today there is no hook from
+      ingestion to evaluation — the span-insert event's only consumer invalidates dataloader
+      caches (<code>src/phoenix/server/dml_event_handler.py</code>). What exists: a v1 spec
+      (<code>internal_docs/specs/online-evals.md</code>, July&nbsp;1), a substantially
+      expanded rework on <code>origin/online-evals-spec-update</code>, a DB/queue spike on
+      <code>origin/dustin/queue-spike</code>, and a working in-server precedent scoped to
+      Phoenix's own agent (<code>origin/ehutt/pxi-inference-evals-live-runner</code>: a
+      span-processor that buffers finished spans, samples traces, scores them, and writes
+      span annotations). Branch material is marked as such below; it describes a
+      conversation, not a commitment.
+    </p>
+  </div>
+
+  <h2>The attachment, one more time</h2>
+  <p>
+    The spec is emphatic that a project evaluator is <em>not a new evaluator type</em> —
+    it's a new binding. Set Part&nbsp;2's <code>dataset_evaluators</code> beside what the
+    spec says a project attachment defines, and the delta is exactly the firehose tax:
+  </p>
+  <table class="cmp">
+    <thead>
+      <tr><th>Field</th><th>dataset binding (shipped)</th><th>project attachment (spec'd)</th></tr>
+    </thead>
+    <tbody>
+      <tr><td><strong>evaluator</strong></td><td>✓ evaluator_id</td><td>✓ same registry</td></tr>
+      <tr><td><strong>name, output override</strong></td><td>✓</td><td>✓ (annotations need names here too)</td></tr>
+      <tr><td><strong>input mapping</strong></td><td>✓ NOT NULL</td><td>✓ — now doing extraction's job too (Part&nbsp;3)</td></tr>
+      <tr><td><strong>judge-trace project</strong></td><td>✓ project_id</td><td>✓ presumably</td></tr>
+      <tr><td><strong>target type</strong></td><td>— (always: examples)</td><td><strong>new:</strong> span | trace | session</td></tr>
+      <tr><td><strong>filter</strong></td><td>— (the dataset is the filter)</td><td><strong>new:</strong> which artifacts are eligible</td></tr>
+      <tr><td><strong>sampling rate</strong></td><td>— (you run what you run)</td><td><strong>new:</strong> what fraction to evaluate</td></tr>
+      <tr><td><strong>readiness</strong></td><td>— (rows are at rest)</td><td><strong>new:</strong> when an artifact counts as evaluable</td></tr>
+      <tr><td><strong>enabled</strong></td><td>— (jobs are invoked)</td><td><strong>new:</strong> a kill switch, because nobody invokes anything</td></tr>
+    </tbody>
+  </table>
+  <p>
+    Five new fields, five hard problems. In order:
+  </p>
+
+  <h2>1 · Eligibility: filters meet their limits</h2>
+  <p>
+    Span and trace filters get to reuse Phoenix's existing filter DSL — the same language
+    that already supports <code>annotations["name"].score&nbsp;&lt;&nbsp;0.5</code>
+    (<code>src/phoenix/trace/dsl/filter.py</code>), which quietly enables a lovely pattern:
+    evaluators triggered by other evaluators' verdicts, or by human thumbs-downs. But the
+    DSL is span-scoped and has <strong>no topology predicates</strong> — you cannot say
+    "spans whose sibling retried" or "traces containing a TOOL span" (a gap the branch
+    rework calls out explicitly). And sessions have no filter vocabulary at all; the v1
+    spec's honest options are "define a small one or omit session filters." Filters also
+    only face forward: changing one affects future artifacts, never the past — re-reading
+    history is backfill's job, below.
+  </p>
+
+  <h2>2 · Sampling: a hash, not a coin</h2>
+  <p>
+    The spec requires an "intermediate value" of the sampling rate to select "a stable
+    subset, so the same artifact is not randomly included or excluded across retries or
+    restarts." The spike's implementation (branch) is the classic trick:
+    <code>md5(span_id) / 2¹²⁸ &lt; ρ</code>. No stored coin flips, no coordination — the
+    artifact's identity <em>is</em> its lottery number. Two properties fall out that a
+    random sampler doesn't have, and both are product features:
+  </p>
+  <figure class="widget breakout hs">
+    <div class="widget__head">
+      <span class="widget__title">Deterministic sampling: cohorts, nested and shared</span>
+      <span class="widget__hint">Drag ρ — watch which spans enter and leave</span>
+    </div>
+    <div class="widget__body">
+      <div class="hs-row" data-r="0.25" data-id="A"><span class="lbl">evaluator A · ρ_A</span><div class="hs-track"></div></div>
+      <div class="hs-row" data-r="0.25" data-id="B"><span class="lbl">evaluator B · ρ_B = ρ_A ÷ 2 (co-sampled)</span><div class="hs-track"></div></div>
+      <input type="range" id="hs-range" min="0" max="100" value="25" aria-label="sampling rate" />
+      <div class="hs-meta" id="hs-meta"></div>
+    </div>
+    <figcaption>
+      Every span sits at a fixed position — its hash. Raising ρ only <em>adds</em> spans:
+      yesterday's 10% cohort is inside today's 25% cohort, so longitudinal comparisons
+      survive rate changes. And because both evaluators read the same hash, B's cohort is a
+      subset of A's — their verdicts land on the <em>same</em> artifacts and can be joined.
+      The branch rework calls this shared-cohort "density"; a per-evaluator random sample
+      would scatter verdicts across disjoint subsets and quietly destroy every
+      cross-evaluator query.
+    </figcaption>
+  </figure>
+
+  <h2>3 · Readiness: the completeness problem becomes a trigger</h2>
+  <p>
+    The companion series spent a part establishing that no trace is ever knowably complete
+    — spans export on end, stragglers are always legal. That was a rendering nuisance.
+    Here it graduates into semantics: an evaluator that reads a trace must decide
+    <em>when</em>, and there is no event to wait for. The spec's answer is the only honest
+    one available: <strong>idle time as a proxy for done</strong>. Spans are ready at
+    storage; traces are ready after a quiet period; sessions after a user-configured idle
+    window; and when a late span or a resumed session breaks the quiet, the artifact
+    becomes eligible <em>again</em> — re-evaluated on the next silence, with "the visible
+    annotation reflects the latest evaluation." Note which machinery that last clause is
+    borrowing: it's Part&nbsp;1's identity key. Latest-wins is not a new feature; it's what
+    <code>ON CONFLICT DO UPDATE</code> on a derived identifier already does. The genuinely
+    new obligation is the audit half — run history that preserves what earlier verdicts
+    said, which the branch rework promotes to a v1-blocking requirement (a run/decision
+    record store), since the annotation row, by design, forgets.
+  </p>
+
+  <h2>4 · Delivery: a queue, not a cron</h2>
+  <p>
+    The spike (branch <code>origin/dustin/queue-spike</code>) is small and shaped exactly
+    like the lessons of Part&nbsp;2's daemon. Two tables:
+  </p>
+  <ul>
+    <li><strong><code>eval_work_cursors</code></strong> — a single-active-producer watermark per grain, with a lease: one elected producer walks the span arrival clock, matches attachments, samples, and fans out work. Producers are elected by compare-and-swap, exactly like experiment claims.</li>
+    <li><strong><code>eval_work_units</code></strong> — one row per <code>(span_rowid, evaluator_id, config_fingerprint)</code>, with status, per-item lease, attempts, cooldown, and a partial index over everything not DONE. Competing consumers claim, heartbeat, complete, or fail with cooldown — the <code>EvalWorkCoordinator</code> protocol.</li>
+    </ul>
+  <p>
+    Two of those columns are doing conceptual work worth pausing on.
+    <strong><code>config_fingerprint</code></strong> makes "which evaluator?" a
+    content-addressed question: edit the prompt, the tag, the mapping — the fingerprint
+    changes, and the same span becomes new work. Version identity, which Part&nbsp;2 noted
+    the evaluator tables already keep append-only, becomes the queue's dedup key. And the
+    claimed unit carries the <strong>derived annotation identifier</strong> — so a retried
+    or duplicated execution upserts the same row instead of forking a second verdict.
+    Idempotency all the way from producer to annotation table, riding on Part&nbsp;1's key.
+  </p>
+
+  <h2>5 · Overload: skips you can see</h2>
+  <p>
+    The spec's hardest constraint is one sentence: project evaluators "must never delay or
+    fail ingestion." Evaluation is strictly downstream, asynchronous, and sheddable — and
+    the branch rework insists shedding be <em>visible</em>: an overload backstop that skips
+    work and says so, plus a first-class lag signal (pending and running counts, frontier
+    gap, oldest-pending age) already present in the coordinator protocol. The principle
+    deserves its own sentence, because monitoring tools rot without it: <strong>a skipped
+    eval is monitoring data; a silently skipped eval is a lie about your system.</strong>
+    The same goes for sampling (an unevaluated span should be distinguishable from a
+    failing one) and for judge errors (Part&nbsp;2's tables made errors rows, not
+    absences; the firehose must too).
+  </p>
+
+  <figure class="widget breakout qs">
+    <div class="widget__head">
+      <span class="widget__title">The firehose, stepped by hand</span>
+      <span class="widget__hint">Three traces arrive interleaved; a trace-level judge waits for quiet</span>
+    </div>
+    <div class="widget__body">
+      <div class="qs-controls">
+        <div class="seg" id="qs-seg" role="group" aria-label="Trigger">
+          <button data-mode="span" aria-pressed="true">Per-span trigger</button>
+          <button data-mode="idle" aria-pressed="false">Trace-idle trigger</button>
+        </div>
+        <button id="qs-step">step ▸</button>
+        <button id="qs-late" disabled>late span arrives</button>
+        <button id="qs-reset">reset</button>
+      </div>
+      <div class="qs-grid">
+        <div><h4>arrivals (the part evals must never slow)</h4><div class="qs-log" id="qs-log"></div></div>
+        <div><h4>eval_work_units → annotations</h4><div class="qs-units" id="qs-units"></div></div>
+      </div>
+      <div class="qs-counters" id="qs-count"></div>
+    </div>
+    <figcaption>
+      Per-span mode: eligible LLM spans (filter) inside the cohort (ρ = 0.5) become work
+      units the moment they're stored. Trace-idle mode: nothing is enqueued until a trace
+      goes quiet — then one unit per trace. Run the stream to the end and press "late span
+      arrives": the idle-mode trace wakes, re-evaluates on its next silence, and its
+      annotation absorbs a second write — Part&nbsp;1's collider, playing itself.
+    </figcaption>
+  </figure>
+
+  <h2>Backfill: the same queue, facing backward</h2>
+  <p>
+    The v1 spec lists backfill as a non-goal, and the deferral is more interesting than it
+    looks, because the queue design quietly makes backfill cheap to describe:
+    <strong>backfill is a second producer.</strong> The online producer walks the arrival
+    frontier forward; a backfill producer walks a historical range. Everything downstream —
+    work units, fingerprints, consumers, derived identifiers — is unchanged.
+    <code>config_fingerprint</code> is what makes "run the updated evaluator over last
+    month" a well-defined request (new fingerprint, new units, no collision with the old
+    run's records), and the derived identifier is what decides whether the new verdicts
+    <em>replace</em> the old annotations or sit beside them — which is not a technical
+    question but a product one, the same one the collider posed in Part&nbsp;1: is this
+    re-judgment the same opinion, revised, or a new opinion? Deferring backfill is
+    defensible; what shouldn't be deferred is that choice of key, because the moment
+    evaluator configs change (immediately) users will ask for their history re-scored, and
+    the identifier scheme decided today is what makes that either an upsert or a mess.
+  </p>
+
+  <div class="callout">
+    <span class="label">part 4 in one paragraph</span>
+    Online evals reuse the evaluator, the binding idea, the annotation tables, the daemon's
+    lease pattern, and the identity key's idempotency — the new work is a delivery system:
+    forward-only filters (with real expressiveness gaps at trace and session level),
+    hash-based sampling whose nested, shared cohorts keep verdicts joinable, idle-as-done
+    readiness that turns the old completeness problem into re-evaluation semantics,
+    a content-fingerprinted work queue, and overload behavior that skips loudly. Backfill
+    falls out as a second producer on the same queue — provided the annotation identifier
+    is designed for re-judgment from day one. What the delivery system does not yet answer
+    is what an evaluator may read versus what it may mark — the scope question. That's
+    Part&nbsp;5.
+  </div>
+</main>
+
+<script>
+  // ---- hash strip -------------------------------------------------------------
+  // deterministic pseudo-hash per span index (stable across renders)
+  const NHS = 44;
+  const hpos = (i) => ((i * 2654435761 + 40503) % 997) / 997;
+  document.querySelectorAll(".hs-row").forEach((row) => {
+    for (let i = 0; i < NHS; i++) {
+      const d = document.createElement("div");
+      d.className = "hs-dot";
+      d.style.left = `calc(${(hpos(i) * 100).toFixed(2)}% - 4px)`;
+      d.dataset.h = hpos(i);
+      row.appendChild(d);
+    }
+    const t = document.createElement("div");
+    t.className = "hs-thresh";
+    row.appendChild(t);
+  });
+  const hsMeta = document.getElementById("hs-meta");
+  function hsRender(rho) {
+    const rows = document.querySelectorAll(".hs-row");
+    const rates = [rho, rho / 2];
+    let counts = [];
+    rows.forEach((row, ri) => {
+      const r = rates[ri];
+      let n = 0;
+      row.querySelectorAll(".hs-dot").forEach((d) => {
+        const inC = +d.dataset.h < r;
+        d.classList.toggle("in", inC);
+        if (inC) n++;
+      });
+      const th = row.querySelector(".hs-thresh");
+      th.style.left = `${(r * 100).toFixed(1)}%`;
+      th.dataset.r = `ρ=${r.toFixed(2)}`;
+      counts.push(n);
+    });
+    hsMeta.innerHTML = `evaluator A samples <b>${counts[0]}/${NHS}</b> spans · evaluator B samples <b>${counts[1]}/${NHS}</b> — every one of B's spans is also judged by A (B ⊂ A) · raising ρ never evicts a span already in the cohort`;
+  }
+  hsRender(0.25);
+  document.getElementById("hs-range").addEventListener("input", (e) => hsRender(e.target.value / 100));
+
+  // ---- firehose sim -------------------------------------------------------------
+  // arrival script: series-1 wire order, 3 traces interleaved. LLM spans are filter-eligible.
+  const ARRIVALS = [
+    { id: "9f02", trace: "7f2c", kind: "llm" },
+    { id: "9f03", trace: "7f2c", kind: "tool" },
+    { id: "9f04", trace: "7f2c", kind: "llm" },
+    { id: "9f01", trace: "7f2c", kind: "agent" },
+    { id: "9f06", trace: "b911", kind: "retriever" },
+    { id: "9f09", trace: "e04d", kind: "llm" },
+    { id: "9f08", trace: "e04d", kind: "agent" },
+    { id: "9f07", trace: "b911", kind: "llm" },
+    { id: "9f05", trace: "b911", kind: "agent" },
+  ];
+  const RHO = 0.5;
+  // stand-ins for md5(id)/2^128 — fixed per-artifact lottery numbers
+  const HASH = {
+    "9f02": 0.11, "9f03": 0.62, "9f04": 0.34, "9f01": 0.77, "9f06": 0.55,
+    "9f09": 0.66, "9f08": 0.91, "9f07": 0.23, "9f05": 0.69, "9f0a": 0.36,
+    "7f2c": 0.31, "b911": 0.83, "e04d": 0.12,
+  };
+  const inCohort = (s) => HASH[s] < RHO;
+  const IDLE_TICKS = 2;
+
+  let qsMode = "span";
+  let tick, cursor, units, lastSeen, evaluated, lateUsed, counters;
+  const logEl = document.getElementById("qs-log");
+  const unitsEl = document.getElementById("qs-units");
+  const countEl = document.getElementById("qs-count");
+  const lateBtn = document.getElementById("qs-late");
+  let lateSpan = null;
+
+  function qsReset() {
+    tick = 0; cursor = 0; units = []; lastSeen = {}; evaluated = {}; lateUsed = false; lateSpan = null;
+    counters = { arrived: 0, matched: 0, sampled: 0, skipped: 0, evals: 0, writes: 0 };
+    logEl.innerHTML = ""; unitsEl.innerHTML = "";
+    lateBtn.disabled = true;
+    log(`trigger=${qsMode === "span" ? "per-span" : "trace-idle"} · filter: kind=llm (span mode) / all traces (idle mode) · ρ=${RHO}`);
+    qsRender();
+  }
+  function log(html, cls = "") {
+    const d = document.createElement("div");
+    if (cls) d.className = cls;
+    d.innerHTML = html;
+    logEl.appendChild(d);
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+  function unitLine(u) {
+    return `(${u.key}) <span class="st-${u.status}">${u.status}</span>${u.note ? " " + u.note : ""}`;
+  }
+  function qsRender() {
+    unitsEl.innerHTML = units.map(unitLine).join("<br />") || `<span class="skip">no work units yet</span>`;
+    countEl.innerHTML = `arrived <b>${counters.arrived}</b> · matched filter <b>${counters.matched}</b> · in cohort <b>${counters.sampled}</b> · sampled out <b>${counters.skipped}</b> (visible) · evals run <b>${counters.evals}</b> · annotation writes <b>${counters.writes}</b>`;
+  }
+  function advanceUnits() {
+    units.forEach((u) => {
+      if (u.status === "RUNNING") {
+        u.status = "DONE";
+        counters.evals++;
+        counters.writes++;
+        const target = u.kind === "trace" ? `trace ${u.artifact}` : `span ${u.artifact}`;
+        const prior = evaluated[u.annKey];
+        evaluated[u.annKey] = (prior || 0) + 1;
+        u.note = prior
+          ? `→ annotation on ${target} <b>overwritten</b> (write #${prior + 1}, same derived identifier)`
+          : `→ annotation written on ${target}`;
+      } else if (u.status === "PENDING") u.status = "RUNNING";
+    });
+  }
+  function step() {
+    tick++;
+    advanceUnits();
+    // arrival
+    let arrived = null;
+    if (cursor < ARRIVALS.length) arrived = ARRIVALS[cursor++];
+    else if (lateSpan) { arrived = lateSpan; lateSpan = null; }
+    if (arrived) {
+      counters.arrived++;
+      lastSeen[arrived.trace] = tick;
+      const eligible = arrived.kind === "llm";
+      if (qsMode === "span") {
+        if (!eligible) log(`t${tick} · span ${arrived.id} (${arrived.kind}) stored · <span class="skip">filter: not eligible</span>`);
+        else {
+          counters.matched++;
+          if (inCohort(arrived.id)) {
+            counters.sampled++;
+            units.push({ key: `${arrived.id}, hallucination-judge, cfg:a41f`, status: "PENDING", kind: "span", artifact: arrived.id, annKey: `s:${arrived.id}` });
+            log(`t${tick} · span ${arrived.id} (llm) stored · <span class="match">matched + in cohort → work unit</span>`);
+          } else {
+            counters.skipped++;
+            log(`t${tick} · span ${arrived.id} (llm) stored · <span class="skip">matched, sampled out (hash ≥ ρ) — recorded, not hidden</span>`);
+          }
+        }
+      } else {
+        log(`t${tick} · span ${arrived.id} stored · trace ${arrived.trace} active`);
+      }
+    } else {
+      log(`t${tick} · <span class="skip">no arrivals — the stream is quiet</span>`);
+    }
+    // idle detection (trace mode)
+    if (qsMode === "idle") {
+      Object.entries(lastSeen).forEach(([tr, seen]) => {
+        if (tick - seen === IDLE_TICKS) {
+          counters.matched++;
+          if (inCohort(tr)) {
+            counters.sampled++;
+            units.push({ key: `${tr}, task-success-judge, cfg:a41f`, status: "PENDING", kind: "trace", artifact: tr, annKey: `t:${tr}` });
+            log(`t${tick} · <span class="idle">trace ${tr} quiet for ${IDLE_TICKS} ticks → ready → work unit</span>`);
+          } else {
+            counters.skipped++;
+            log(`t${tick} · <span class="skip">trace ${tr} ready, sampled out</span>`);
+          }
+        }
+      });
+    }
+    if (cursor >= ARRIVALS.length && !lateUsed) lateBtn.disabled = false;
+    qsRender();
+  }
+  lateBtn.addEventListener("click", () => {
+    lateUsed = true;
+    lateBtn.disabled = true;
+    lateSpan = { id: "9f0a", trace: "7f2c", kind: "llm" };
+    log(`<span class="over">a straggler for trace 7f2c is in flight — press step</span>`);
+  });
+  document.getElementById("qs-step").addEventListener("click", step);
+  document.getElementById("qs-reset").addEventListener("click", qsReset);
+  document.getElementById("qs-seg").addEventListener("modechange", (e) => {
+    qsMode = e.detail;
+    qsReset();
+  });
+  qsReset();
+</script>
+<script src="shared.js"></script>
+</body>
+</html>

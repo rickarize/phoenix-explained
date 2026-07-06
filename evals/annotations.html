@@ -1,0 +1,430 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Part 1 · Judgment as a row</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Serif:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="../style.css" />
+<style>
+  /* long table names need a wider term column than the shared default */
+  .defs > div { grid-template-columns: 14.5rem 1fr; }
+  @media (max-width: 700px) { .defs > div { grid-template-columns: 1fr; gap: 0.25rem; } }
+
+  /* identity-key collider */
+  .col-btns { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 1rem; }
+  .col-btns button {
+    font-family: var(--sans);
+    font-size: 0.78rem;
+    font-weight: 500;
+    border: 1px solid var(--hairline);
+    background: var(--surface);
+    color: var(--ink);
+    border-radius: 999px;
+    padding: 0.35rem 0.8rem;
+    cursor: pointer;
+  }
+  .col-btns button:hover { border-color: var(--accent); color: var(--accent-ink); }
+  .col-btns button.reset { color: var(--ink-3); border-style: dashed; }
+  table.col-rows { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 0.72rem; }
+  table.col-rows th {
+    text-align: left;
+    font-family: var(--sans);
+    font-size: 0.68rem;
+    font-weight: 600;
+    color: var(--ink-3);
+    border-bottom: 1px solid var(--baseline);
+    padding: 0.3rem 0.6rem 0.3rem 0;
+  }
+  table.col-rows td { border-bottom: 1px solid var(--hairline); padding: 0.38rem 0.6rem 0.38rem 0; }
+  table.col-rows tr.flash td { animation: rowflash 0.9s ease; }
+  @keyframes rowflash { 0% { background: var(--accent-wash); } 100% { background: transparent; } }
+  table.col-rows .key { color: var(--accent); font-weight: 600; }
+  table.col-rows .kind-HUMAN { color: var(--kind-agent); font-weight: 600; }
+  table.col-rows .kind-LLM { color: var(--kind-tool); font-weight: 600; }
+  table.col-rows .w { color: var(--ink-3); }
+  .col-log {
+    font-family: var(--mono);
+    font-size: 0.72rem;
+    color: var(--ink-2);
+    background: var(--surface-sunken);
+    border: 1px solid var(--hairline);
+    border-radius: 6px;
+    padding: 0.5rem 0.8rem;
+    margin-top: 0.9rem;
+    min-height: 2.4em;
+    line-height: 1.7;
+  }
+  .col-log .up { color: var(--kind-tool); font-weight: 600; }
+  .col-log .ins { color: var(--status-good); font-weight: 600; }
+
+  /* config anatomy */
+  .cfg { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; font-family: var(--sans); }
+  @media (max-width: 700px) { .cfg { grid-template-columns: 1fr; } }
+  .cfg pre { margin: 0; font-size: 0.72rem; }
+  .cfg .drives { font-size: 0.8rem; line-height: 1.6; }
+  .cfg .drives .h { font-family: var(--mono); font-size: 0.66rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: var(--ink-3); display: block; margin-bottom: 0.4rem; }
+  .cfg .drives ul { margin: 0 0 0.9rem; padding-left: 1.1rem; }
+  .cfg .drives li { margin-bottom: 0.3rem; color: var(--ink-2); }
+  .cfg .drives .no { color: var(--status-critical); font-weight: 600; }
+</style>
+</head>
+<body>
+<main>
+  <p class="eyebrow"><span class="k">part</span> = 1 / 5</p>
+  <h1>Judgment as a row</h1>
+  <p class="dek">
+    The annotation is the only data in Phoenix that Phoenix itself is allowed to change.
+    Its entire social contract — who may disagree with whom, what a re-run replaces, why
+    notes pile up while evals overwrite — is encoded in one three-column unique key. This
+    part reads that key closely, because everything the later parts build stands on it.
+  </p>
+
+  <dl class="defs">
+    <div>
+      <dt>span_annotations<span class="tag tag--first-class">uniform</span></dt>
+      <dd>Verdicts on a span. The reference implementation of the shape; everything below varies it (<code>src/phoenix/db/models.py:1141</code>).</dd>
+    </div>
+    <div>
+      <dt>trace_annotations<span class="tag tag--first-class">uniform</span></dt>
+      <dd>Same shape, keyed on <code>trace_rowid</code> (<code>models.py:1181</code>). The one way to say something about a trace, which itself contains nothing.</dd>
+    </div>
+    <div>
+      <dt>project_session_annotations<span class="tag tag--first-class">uniform</span></dt>
+      <dd>Same shape, keyed on the session (<code>models.py:1260</code>). Fully wired in schema and API; still without a create surface in the UI.</dd>
+    </div>
+    <div>
+      <dt>document_annotations<span class="tag tag--first-class">uniform +1</span></dt>
+      <dd>Same shape plus <code>document_position</code> (<code>models.py:1218,1224</code>) — a verdict on the <em>n</em>-th retrieved chunk inside a span.</dd>
+    </div>
+    <div>
+      <dt>experiment_run_annotations<span class="tag tag--derived">outlier</span></dt>
+      <dd>Evaluator results on experiment runs (<code>models.py:1678</code>). Drops three provenance columns, adds two the others lack. Part&nbsp;2's subject.</dd>
+    </div>
+  </dl>
+
+  <h2>The shape</h2>
+  <p>
+    Four of the five tables share an identical column set: a <code>name</code> (which
+    metric this is), the verdict payload — nullable <code>label</code>, nullable
+    <code>score</code>, nullable <code>explanation</code>, a JSON <code>metadata</code>
+    bag — and three provenance stamps:
+  </p>
+  <ul>
+    <li>
+      <strong><code>annotator_kind</code></strong> ∈ <code>{'LLM', 'CODE', 'HUMAN'}</code>,
+      enforced by a check constraint (<code>models.py:1152–1154</code>). Who <em>kind</em> of
+      thing judged: a model, a program, a person.
+    </li>
+    <li>
+      <strong><code>source</code></strong> ∈ <code>{'API', 'APP'}</code>
+      (<code>models.py:1164–1166</code>). Which door the verdict came through: the REST API
+      always stamps <code>API</code>; the UI's GraphQL mutations stamp <code>APP</code>.
+      When the columns were introduced, existing rows were backfilled by the rule
+      <em>HUMAN&nbsp;→&nbsp;APP, everything else&nbsp;→&nbsp;API</em> (migration
+      <code>2f9d1a65945f</code>) — a tidy statement of the assumed world: people click,
+      machines POST.
+    </li>
+    <li>
+      <strong><code>user_id</code></strong>, nullable, <code>SET NULL</code> on user
+      deletion (<code>models.py:1167</code>) — verdicts outlive their authors.
+    </li>
+  </ul>
+  <p>
+    And then there is the odd one out, the column that looks like bookkeeping and is
+    actually the whole design: <strong><code>identifier</code></strong>, a string, NOT NULL,
+    defaulting to <code>''</code> (<code>models.py:1159–1163</code>).
+  </p>
+
+  <h2>The identity key is the conflict policy</h2>
+  <p>
+    Every uniform table carries the same unique constraint
+    (<code>models.py:1172–1178</code>):
+  </p>
+  <pre><code>UniqueConstraint(
+    "name",
+    "span_rowid",      # or trace_rowid / project_session_id (+ document_position)
+    "identifier",
+)</code></pre>
+  <p>
+    and every write path upserts against it. The REST endpoints and the async ingestion
+    queue both compile to <code>INSERT … ON CONFLICT DO UPDATE</code> on exactly this key
+    (<code>src/phoenix/db/insertion/helpers.py:34–77</code>), with the update set defaulting
+    to <em>every column except the primary key and <code>created_at</code></em>
+    (<code>helpers.py:80–89</code>). The GraphQL creates do the equivalent
+    select-then-update by hand (<code>span_annotations_mutations.py:101–124</code>). The
+    consequences are worth spelling out, because they are the API's real semantics and no
+    endpoint name says so:
+  </p>
+  <ul>
+    <li><strong>Writes are idempotent replacements.</strong> Re-sending a verdict with the same (name, target, identifier) doesn't duplicate it — it silently replaces label, score, explanation, metadata, <em>and provenance</em>. An API write can overwrite a human's row if it collides on the key.</li>
+    <li><strong>"How many opinions may exist" is not schema — it's identifier policy.</strong> Distinct identifiers coexist; equal identifiers collide. The table itself has no opinion about which you want.</li>
+    <li><strong>The async path adds last-write-wins by timestamp:</strong> a queued annotation older than the stored row is discarded, not applied (<code>insertion/span_annotation.py:94–105</code>). And annotations can legally arrive <em>before their span does</em> — the inserter parks them and retries, then gives up (<code>:115–123</code>). Path 2 inherits path 1's out-of-order world.</li>
+  </ul>
+  <p>
+    Phoenix ships three identifier conventions, which produce three completely different
+    social behaviors from one mechanism:
+  </p>
+  <table class="cmp">
+    <thead>
+      <tr><th>Identifier</th><th>Who uses it</th><th>Resulting behavior</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td class="mono">'' (empty)</td>
+        <td>REST default; historically all eval ingestion</td>
+        <td><strong>Singleton verdict.</strong> One machine opinion per name per target; every re-run replaces the last. Monitoring semantics.</td>
+      </tr>
+      <tr>
+        <td class="mono">px-app:&lt;user gid&gt;</td>
+        <td>UI mutations, per authenticated user (<code>api/helpers/annotations.py:6–11</code>)</td>
+        <td><strong>One row per person.</strong> Alice and Bob disagree in parallel; each edits only their own row. Labeling semantics.</td>
+      </tr>
+      <tr>
+        <td class="mono">px-span-note:&lt;uuid&gt;</td>
+        <td>Notes (name <code>"note"</code> is reserved everywhere else)</td>
+        <td><strong>Append-only.</strong> A fresh UUID per note means no write ever collides. Discussion-thread semantics.</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <figure class="widget breakout">
+    <div class="widget__head">
+      <span class="widget__title">The identity-key collider</span>
+      <span class="widget__hint">Fire writes at one span; watch rows coexist or get clobbered</span>
+    </div>
+    <div class="widget__body">
+      <div class="col-btns" id="col-btns"></div>
+      <table class="col-rows">
+        <thead>
+          <tr><th>name</th><th>identifier</th><th>kind</th><th>source</th><th>label / score</th><th>writes absorbed</th></tr>
+        </thead>
+        <tbody id="col-body"></tbody>
+      </table>
+      <div class="col-log" id="col-log">no writes yet — the table starts empty</div>
+    </div>
+    <figcaption>
+      One mechanism, three behaviors. Human rows multiply per person; the eval's
+      empty-string row absorbs every re-run (watch its write counter climb while the row
+      count doesn't); notes append without limit. Nothing in the schema distinguishes these
+      cases — only the identifier the writer chose. Keep this widget in mind in
+      Part&nbsp;4, where "re-evaluate the trace when it goes quiet again" is implemented
+      as, precisely, the eval row absorbing another write.
+    </figcaption>
+  </figure>
+
+  <h2>Annotation configs: a grammar that isn't a schema</h2>
+  <p>
+    Alongside the annotations sits their nominal vocabulary: <code>annotation_configs</code>,
+    globally unique by name, attached to projects through a many-to-many link table
+    (<code>models.py:2556–2571</code>). A config comes in three types
+    (<code>src/phoenix/db/types/annotation_configs.py</code>): <strong>categorical</strong>
+    (a list of labels, each with an optional score), <strong>continuous</strong> (optional
+    bounds, lower strictly below upper), and <strong>freeform</strong> — each with an
+    <code>optimization_direction</code> of <code>MAXIMIZE</code>, <code>MINIMIZE</code>, or
+    <code>NONE</code>.
+  </p>
+
+  <figure class="widget breakout">
+    <div class="widget__head">
+      <span class="widget__title">What a config drives — and what it doesn't</span>
+      <div class="seg" id="cfg-seg" role="group" aria-label="Config type">
+        <button data-mode="categorical" aria-pressed="true">Categorical</button>
+        <button data-mode="continuous" aria-pressed="false">Continuous</button>
+        <button data-mode="freeform" aria-pressed="false">Freeform</button>
+      </div>
+    </div>
+    <div class="widget__body">
+      <div class="cfg">
+        <pre id="cfg-json"></pre>
+        <div class="drives" id="cfg-drives"></div>
+      </div>
+    </div>
+    <figcaption>
+      The right column is the same for all three types in one respect: nothing is enforced
+      at write time. A config is a rendering instruction set, not a constraint.
+    </figcaption>
+  </figure>
+
+  <p>
+    The load-bearing observation: <strong>configs are consulted by exactly zero write
+    paths.</strong> None of the annotation mutations or REST endpoints reference
+    <code>AnnotationConfig</code> at all — any label, any score, any name is accepted,
+    whether or not a config exists, whether or not the value is in its list or inside its
+    bounds. The single write-time rule in the whole system is that the name
+    <code>"note"</code> is reserved (<code>routers/v1/annotation_configs.py:745–756</code>;
+    rejected again at each annotation endpoint). Even deletion admits the relationship: the
+    settings UI warns, accurately, that <em>"Annotations made with this config will not be
+    impacted."</em>
+  </p>
+  <p>
+    Is that a defect? Mostly no — it's the same posture Phoenix takes toward OpenInference
+    conventions on the first write path: <em>believe what arrives, standardize how it's
+    displayed</em>. A validating annotation store would have to reject late eval results
+    whose config changed in the meantime, which is a worse failure mode than rendering an
+    off-list label plainly. But notice what the posture costs: a config rename or a
+    choice-list edit silently forks the vocabulary (old rows keep old labels), and nothing
+    in the system can tell you whether an annotation named <code>correctness</code> means
+    the same thing this month as last. The config system records intentions; the annotation
+    table records history; nothing reconciles them. Part&nbsp;3 shows the one place the two
+    are actually coupled — inside the evaluator builder, where the config is generated
+    <em>from</em> the machine that will honor it.
+  </p>
+
+  <h2>Where the levels stand today</h2>
+  <p>
+    The companion series scored the annotation model "built for all levels, surfaced for
+    one and a half" — humans can create span (and document) annotations in the UI, while
+    trace and session annotations arrive only through the API. It's worth restating here
+    with this series' emphasis: <strong>the write paths that exist are exactly the ones
+    evaluators need.</strong> Machines don't click. A trace-level LLM judge writing through
+    <code>POST /v1/trace_annotations</code> is fully served today; it is the humans who
+    are waiting on frontend work. The consequence for Part&nbsp;4 is quietly funny: when
+    project evaluators ship, the session inspector's annotation rail will fill with machine
+    verdicts that no human, standing in the same UI, can yet reply to.
+  </p>
+
+  <div class="callout">
+    <span class="label">part 1 in one paragraph</span>
+    Every judgment in Phoenix is a row: verdict payload, provenance stamps, and a
+    three-column identity key — (name, target, identifier) — whose upsert semantics
+    <em>are</em> the product's opinion policy. Empty identifier: one replaceable machine
+    verdict. Per-user identifier: parallel human opinions. Random identifier: append-only
+    notes. Configs describe what verdicts should look like and enforce none of it. The
+    system is permissive, idempotent, and last-write-wins — properties chosen, as the next
+    parts show, so that a machine can write here comfortably, repeatedly, and at scale.
+  </div>
+</main>
+
+<script>
+  // ---- identity-key collider ------------------------------------------------
+  // rows keyed by (name, identifier); span target is fixed.
+  const ACTIONS = [
+    { id: "alice", label: "Alice: correctness ✓", name: "correctness", ident: "px-app:alice", kind: "HUMAN", source: "APP", val: 'label="correct"' },
+    { id: "bob", label: "Bob: correctness ✗", name: "correctness", ident: "px-app:bob", kind: "HUMAN", source: "APP", val: 'label="incorrect"' },
+    { id: "alice2", label: "Alice changes her mind", name: "correctness", ident: "px-app:alice", kind: "HUMAN", source: "APP", val: 'label="incorrect"' },
+    { id: "eval", label: "Eval: hallucination 0.91", name: "hallucination", ident: "''", kind: "LLM", source: "API", val: "score=0.91" },
+    { id: "eval2", label: "Eval re-runs: 0.12", name: "hallucination", ident: "''", kind: "LLM", source: "API", val: "score=0.12" },
+    { id: "tox", label: "Second eval: toxicity", name: "toxicity", ident: "''", kind: "LLM", source: "API", val: "score=0.02" },
+    { id: "note", label: "+ Note", name: "note", ident: null, kind: "HUMAN", source: "APP", val: '"stale order db"' },
+  ];
+  let rows = []; // {name, ident, kind, source, val, writes}
+  let noteN = 0;
+  const btnsEl = document.getElementById("col-btns");
+  const bodyEl = document.getElementById("col-body");
+  const logEl = document.getElementById("col-log");
+
+  ACTIONS.forEach((a) => {
+    const b = document.createElement("button");
+    b.textContent = a.label;
+    b.addEventListener("click", () => fire(a));
+    btnsEl.appendChild(b);
+  });
+  const reset = document.createElement("button");
+  reset.textContent = "reset";
+  reset.className = "reset";
+  reset.addEventListener("click", () => {
+    rows = []; noteN = 0;
+    logEl.textContent = "no writes yet — the table starts empty";
+    render(null);
+  });
+  btnsEl.appendChild(reset);
+
+  function fire(a) {
+    let ident = a.ident;
+    if (a.name === "note") ident = `px-span-note:${(++noteN).toString(16).padStart(4, "0")}…`;
+    const existing = rows.find((r) => r.name === a.name && r.ident === ident);
+    if (existing) {
+      existing.val = a.val;
+      existing.kind = a.kind;
+      existing.source = a.source;
+      existing.writes++;
+      logEl.innerHTML = `INSERT … ON CONFLICT (name, span_rowid, identifier) <span class="up">DO UPDATE</span> — row (${a.name}, ${ident}) overwritten in place; nothing records what it said before`;
+      render(existing);
+    } else {
+      const r = { name: a.name, ident, kind: a.kind, source: a.source, val: a.val, writes: 1 };
+      rows.push(r);
+      logEl.innerHTML = `INSERT … ON CONFLICT — no collision on (${a.name}, ${ident}); <span class="ins">new row</span>`;
+      render(r);
+    }
+  }
+
+  function render(flashRow) {
+    bodyEl.innerHTML = "";
+    rows.forEach((r) => {
+      const tr = document.createElement("tr");
+      if (r === flashRow) tr.className = "flash";
+      tr.innerHTML = `<td>${r.name}</td><td class="key">${r.ident}</td><td class="kind-${r.kind}">${r.kind}</td><td>${r.source}</td><td>${r.val}</td><td class="w">${r.writes}</td>`;
+      bodyEl.appendChild(tr);
+    });
+    if (!rows.length) bodyEl.innerHTML = `<tr><td colspan="6" style="color: var(--ink-3); font-family: var(--sans); font-size: 0.78rem">span_annotations for span 9f07 — empty</td></tr>`;
+  }
+  render(null);
+
+  // ---- config anatomy --------------------------------------------------------
+  const CFG = {
+    categorical: {
+      json: `{
+  "name": "correctness",
+  "type": "CATEGORICAL",
+  "optimization_direction": "MAXIMIZE",
+  "values": [
+    { "label": "correct",   "score": 1.0 },
+    { "label": "incorrect", "score": 0.0 }
+  ]
+}`,
+      drives: `<span class="h">drives, at read/render time</span>
+        <ul>
+          <li>The span editor renders a <b>select</b> with these two choices</li>
+          <li>Choosing a label auto-fills its paired score</li>
+          <li>Summaries show label fractions + mean score</li>
+          <li>Direction decides whether a high score renders green or red</li>
+        </ul>
+        <span class="h">enforces, at write time</span>
+        <ul><li><span class="no">Nothing.</span> <code>label="maybe?"</code>, <code>score=7</code> — accepted from any writer.</li></ul>`,
+    },
+    continuous: {
+      json: `{
+  "name": "relevance",
+  "type": "CONTINUOUS",
+  "optimization_direction": "MAXIMIZE",
+  "lower_bound": 0.0,
+  "upper_bound": 1.0
+}`,
+      drives: `<span class="h">drives, at read/render time</span>
+        <ul>
+          <li>The editor renders a <b>number field</b>, clamped to the bounds <em>in the UI only</em></li>
+          <li>Scores color green/red relative to direction and a threshold-or-midpoint pivot</li>
+          <li>Timeseries charts get a stable y-range</li>
+        </ul>
+        <span class="h">enforces, at write time</span>
+        <ul><li><span class="no">Nothing.</span> An API writer can log <code>score=42.0</code> under this name. It will render, off the chart.</li></ul>`,
+    },
+    freeform: {
+      json: `{
+  "name": "review_notes",
+  "type": "FREEFORM"
+}`,
+      drives: `<span class="h">drives, at read/render time</span>
+        <ul>
+          <li>The editor renders a <b>textarea</b>; the text is stored as the explanation</li>
+          <li>No aggregation — freeform names are excluded from score summaries</li>
+        </ul>
+        <span class="h">enforces, at write time</span>
+        <ul><li><span class="no">Nothing</span> — though there is nothing to enforce, which makes freeform the one honest config type.</li></ul>`,
+    },
+  };
+  const cfgJson = document.getElementById("cfg-json");
+  const cfgDrives = document.getElementById("cfg-drives");
+  function cfgRender(mode) {
+    cfgJson.textContent = CFG[mode].json;
+    cfgDrives.innerHTML = CFG[mode].drives;
+  }
+  cfgRender("categorical");
+  document.getElementById("cfg-seg").addEventListener("modechange", (e) => cfgRender(e.detail));
+</script>
+<script src="shared.js"></script>
+</body>
+</html>

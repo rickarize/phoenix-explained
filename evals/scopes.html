@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Part 5 · What may the judge read, and what may it mark?</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Serif:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="../style.css" />
+<style>
+  /* scope machine */
+  .sm { font-family: var(--sans); }
+  .sm-controls { display: flex; align-items: center; gap: 0.9rem; flex-wrap: wrap; margin-bottom: 1rem; }
+  .sm-controls .grp { display: flex; align-items: center; gap: 0.5rem; font-size: 0.78rem; color: var(--ink-2); }
+  .sm-controls .grp .h { font-family: var(--mono); font-size: 0.66rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--ink-3); }
+  .sm-controls label { display: flex; align-items: center; gap: 0.3rem; font-size: 0.78rem; }
+  .sm-controls button.run {
+    font-family: var(--sans); font-size: 0.8rem; font-weight: 600;
+    border: 1px solid var(--accent); background: var(--accent-wash); color: var(--accent-ink);
+    border-radius: 8px; padding: 0.4rem 1rem; cursor: pointer;
+  }
+  .sm-tree { margin-bottom: 1rem; }
+  .sm-span {
+    display: flex; align-items: center; gap: 0.7rem;
+    border: 1px solid var(--hairline); border-left: 3px solid var(--kc);
+    background: var(--kw); border-radius: 6px;
+    padding: 0.4rem 0.7rem; margin-bottom: 0.4rem;
+    font-size: 0.8rem; transition: box-shadow 0.2s ease, opacity 0.2s ease;
+  }
+  .sm-span .m { font-family: var(--mono); font-size: 0.68rem; color: var(--ink-2); }
+  .sm-span.read { box-shadow: 0 0 0 2px var(--accent); }
+  .sm-span.unread { opacity: 0.42; }
+  .sm-span .badge {
+    margin-left: auto; font-family: var(--mono); font-size: 0.64rem; font-weight: 700;
+    border-radius: 999px; padding: 0.1rem 0.55rem; white-space: nowrap;
+  }
+  .sm-span .badge.flag { background: rgba(208, 59, 59, 0.14); color: var(--status-critical); }
+  .sm-span .badge.ok { background: rgba(12, 163, 12, 0.12); color: var(--status-good); }
+  .sm-span .badge.okwrong { background: rgba(250, 178, 25, 0.16); color: #9a6b00; }
+  .sm-trace-ann {
+    border: 1.5px dashed var(--baseline); border-radius: 6px;
+    padding: 0.45rem 0.7rem; margin-bottom: 0.55rem;
+    font-family: var(--mono); font-size: 0.72rem; color: var(--ink-2);
+    display: flex; gap: 0.7rem; align-items: center;
+  }
+  .sm-trace-ann .badge { margin-left: auto; font-weight: 700; font-size: 0.64rem; border-radius: 999px; padding: 0.1rem 0.55rem; }
+  .sm-trace-ann .badge.flag { background: rgba(208, 59, 59, 0.14); color: var(--status-critical); }
+  .sm-trace-ann .badge.none { background: var(--surface-sunken); color: var(--ink-3); }
+  .sm-result {
+    font-family: var(--mono); font-size: 0.72rem; line-height: 1.75;
+    background: var(--surface-sunken); border: 1px solid var(--hairline);
+    border-radius: 6px; padding: 0.6rem 0.85rem;
+  }
+  .sm-result .good { color: var(--status-good); font-weight: 600; }
+  .sm-result .bad { color: var(--status-critical); font-weight: 600; }
+  .sm-result .warn { color: var(--kind-tool); font-weight: 600; }
+  .sm-result .dim { color: var(--ink-3); }
+  table.cost { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 0.7rem; margin-top: 0.8rem; }
+  table.cost th { font-family: var(--sans); font-size: 0.66rem; font-weight: 600; color: var(--ink-3); text-align: left; border-bottom: 1px solid var(--baseline); padding: 0.3rem 0.5rem 0.3rem 0; }
+  table.cost td { border-bottom: 1px solid var(--hairline); padding: 0.35rem 0.5rem 0.35rem 0; }
+  table.cost .hot { color: var(--status-critical); font-weight: 600; }
+  table.cost .cool { color: var(--status-good); font-weight: 600; }
+</style>
+</head>
+<body>
+<main>
+  <p class="eyebrow"><span class="k">part</span> = 5 / 5</p>
+  <h1>What may the judge read, and what may it mark?</h1>
+  <p class="dek">
+    The v1 spec gives each project evaluator one target type, and that single knob plays
+    three roles at once: it decides when the evaluator fires, what it reads, and where its
+    verdict lands. Design wants to split the reading from the marking. Backend warns that
+    the split invites every evaluator to drag whole trees through the system. Both are
+    right, and the interesting work is in the rules that let them both stay right.
+  </p>
+
+  <h2>Three roles, one knob</h2>
+  <p>
+    Give an evaluator <em>e</em> three scopes: <strong>T(e)</strong>, the trigger — which
+    event enqueues work; <strong>R(e)</strong>, the read set — what data the judge sees;
+    and <strong>W(e)</strong>, the write set — which artifacts receive annotations. The
+    spec'd attachment has one field, <code>target ∈ {span, trace, session}</code>, and sets
+    <code>T = R = W = target</code>. For the founding use case — judge a sampled
+    final-answer LLM span for hallucination — the collapse is harmless: the span triggers,
+    the span is read, the span is marked.
+  </p>
+  <p>
+    It stops being harmless the moment an evaluation is <em>relational</em> — when the
+    property being judged belongs to one artifact but is only visible in the company of
+    others. The design team's motivating example is the cleanest one in the domain, so
+    let's build it.
+  </p>
+
+  <h2>The redundant tool fire</h2>
+  <p>
+    An agent handles "Where is my order?": it plans, calls <code>lookup_order</code> for
+    A-1234, gets a good result — and then calls <code>lookup_order</code> again with
+    identical arguments before responding. A wasted call: latency and money spent
+    re-learning a fact. Now try to catch it with an evaluator, and watch the scopes pull
+    apart:
+  </p>
+  <ul>
+    <li>
+      <strong>Judged alone, the second call is flawless.</strong> Well-formed arguments,
+      sensible tool choice, successful result. <em>Redundancy is not a property of the
+      span; it's a property of the span's relationship to a sibling.</em> Any
+      span-in-isolation judge answers "fine" — confidently, repeatably, wrongly. So
+      R(e) must include at least the sibling tool calls, and honestly the whole trace.
+    </li>
+    <li>
+      <strong>The useful verdicts live at two altitudes.</strong> For monitoring, you want
+      <code>contains_redundant_tool_call</code> on the <em>trace</em> — filterable in trace
+      tables, chartable over time, alertable. For debugging, you want
+      <code>redundant_call</code> on <em>the offending span</em> — so the flag is sitting
+      there when someone opens the waterfall. One is "how often does this happen"; the
+      other is "which call, exactly." A verdict filed at only one altitude answers only one
+      of those questions, and users ask both. So W(e) = {trace, span}.
+    </li>
+  </ul>
+  <p>
+    One read, two writes: <strong>R = trace, W = {trace, span}</strong> — and no assignment
+    of the single <code>target</code> knob expresses it. Set target=span and the judge is
+    blind. Set target=trace and the verdict can't point. Run it yourself:
+  </p>
+
+  <figure class="widget breakout sm">
+    <div class="widget__head">
+      <span class="widget__title">The scope machine</span>
+      <span class="widget__hint">Pick what the judge reads, when it fires, where it writes — then run</span>
+    </div>
+    <div class="widget__body">
+      <div class="sm-controls">
+        <div class="grp"><span class="h">read scope R</span>
+          <div class="seg" id="sm-read" role="group" aria-label="Read scope">
+            <button data-mode="span" aria-pressed="true">target span only</button>
+            <button data-mode="siblings" aria-pressed="false">+ sibling tools</button>
+            <button data-mode="trace" aria-pressed="false">whole trace</button>
+          </div>
+        </div>
+        <div class="grp"><span class="h">trigger T</span>
+          <div class="seg" id="sm-trig" role="group" aria-label="Trigger">
+            <button data-mode="arrival" aria-pressed="true">per arrival</button>
+            <button data-mode="idle" aria-pressed="false">trace-idle</button>
+          </div>
+        </div>
+        <div class="grp"><span class="h">write scopes W</span>
+          <label><input type="checkbox" id="sm-wspan" checked /> span</label>
+          <label><input type="checkbox" id="sm-wtrace" checked /> trace</label>
+        </div>
+        <button class="run" id="sm-run">run evaluator ▸</button>
+      </div>
+      <div class="sm-tree" id="sm-tree"></div>
+      <div class="sm-result" id="sm-result">configure the evaluator and run it — the tree shows what gets read (outlined) and what gets marked (badges)</div>
+      <table class="cost" id="sm-cost" hidden>
+        <thead><tr><th>configuration</th><th>catches the refire?</th><th>verdict lands where users look?</th><th>spans read (this trace)</th></tr></thead>
+        <tbody id="sm-cost-body"></tbody>
+      </table>
+    </div>
+    <figcaption>
+      Three things to try. (1) Read scope "target span only": every verdict is a confident
+      pass — the defect is invisible by construction. (2) "+ sibling tools" with per-arrival
+      triggering: the judge fires at the first tool call <em>before the second exists</em>,
+      files a pass, then flags at the second — leaving a stale pass on span 9f03 and
+      double the reads. (3) Whole trace, trace-idle, both write scopes: one evaluation,
+      full context, verdicts at both altitudes — and the fewest spans read of any
+      configuration that works.
+    </figcaption>
+  </figure>
+
+  <h2>This example is not exotic</h2>
+  <p>
+    It's tempting to file the refire under "advanced multi-agent stuff" and ship the
+    single-scope model. But look at the spec's own canonical examples with R/W eyes.
+    "Did the LLM call the right tool" is listed as a span-level eval — yet <em>right</em>
+    is defined by the conversation the tool call serves; a tool-choice judge reading only
+    the tool span is grading penmanship, not correctness. The hallucination judge wants the
+    sibling retriever span's documents, which is why the document-annotation table exists.
+    Session evals ("did the agent stay coherent") are relational across <em>traces</em> by
+    definition. The pattern generalizes: <strong>evaluation scope ≥ annotation scope,
+    usually strictly</strong> — because judgment needs context, and context is exactly the
+    thing a lone span doesn't carry (companion series, Part&nbsp;1: the span is the only
+    thing with content; every larger unit is an assembly). The single-knob model doesn't
+    remove the need; it forces a choice between blind judges and misfiled verdicts.
+    Design's two-scope proposal is just the honest shape of what nontrivial evals already
+    are.
+  </p>
+
+  <h2>Now backend's turn: the clobbering problem, priced</h2>
+  <p>
+    The objection is not aesthetic. If the attachment row lets any evaluator declare "read
+    the enclosing trace," every evaluator author will — context helps every judge a
+    little, and the cost lands on someone else's infrastructure. The generous option
+    becomes the default, and small targets start roping their surrounding trees into every
+    evaluation. Price the naive version: a trace of <em>n</em> spans, <em>k</em>
+    span-targeted evaluators with trace-sized reads, triggered per arrival, is
+    <em>k·n</em> evaluations reading ~<em>n</em> spans each — <strong>O(k·n²) span-reads
+    per trace</strong>, where the honest configuration above cost <em>k·n</em>. For a
+    50-span agent trace and five such evaluators, that's 12,500 span-reads instead of 250 —
+    and if the judges are LLMs, "reads" are prompt tokens, so the amplification is a bill,
+    not just I/O. Add the churn: each early evaluation was judged on a partial tree, so
+    later arrivals invalidate earlier verdicts, which the identity key silently overwrites
+    — write amplification on top of read amplification, with a side of stale-verdict
+    windows. And there's a second, quieter clobbering: if each run's audit record
+    snapshots the context it read (and Part&nbsp;4 argued run records are v1-blocking),
+    storing trees per-verdict clobbers the <em>reviewer</em> — the run history becomes
+    bigger than the telemetry it judges. Backend's worry, stated precisely: <strong>reads
+    scale with R, and R is the one scope users don't see when they file a verdict.</strong>
+  </p>
+
+  <h2>Rules that keep both teams right</h2>
+  <p>
+    The resolution isn't to pick a winner — it's to notice that the expensive thing and
+    the expressive thing are different axes. Five rules, each mechanical enough to encode:
+  </p>
+  <ul>
+    <li>
+      <strong>1 · The trigger follows the widest read.</strong> If R(e) is trace-sized,
+      T(e) is trace-idle — never per-arrival. This single rule converts O(k·n²) into
+      O(k·n), guarantees the judge sees the sibling that hasn't arrived yet (the widget's
+      case-2 failure), and makes the work queue's dedup natural: one unit per
+      (artifact, evaluator, fingerprint). Per-arrival triggering is reserved for R = span.
+      Readiness is already in the spec; this just binds it to R instead of W.
+    </li>
+    <li>
+      <strong>2 · Reads are declared extractions, not grabs.</strong> "The trace" is not a
+      read scope; it's a fetch. The read scope should be a named, bounded extraction —
+      "sibling tool calls: name, args, status," "root I/O plus tool summaries,"
+      "transcript, 4k-token budget, truncation marked" — the extraction-vs-mapping split
+      Part&nbsp;3 found already forming in the branch spec. Declared extractions make cost
+      visible at authoring time (the builder can literally price them against a recent
+      artifact), make run records small (store the extraction, not the tree), and make the
+      whole-tree read what it should be: the explicit, expensive option, not the default
+      the templates hand out.
+    </li>
+    <li>
+      <strong>3 · One read funds many writes.</strong> Multi-scope annotation is the
+      <em>mitigation</em>, not the indulgence: the alternative to one trace-reading
+      evaluator that writes trace + span verdicts is two evaluators each reading the trace.
+      Letting a single evaluation fan its verdicts out amortizes the expensive scope over
+      every cheap one. This does put a new demand on the output contract — a span-scope
+      verdict must <em>name its span</em>, which means structured judge output with
+      artifact references, resolution of those references against the read set, and a
+      policy for the judge citing a span it never saw (refuse the write, log the defect).
+      That's real work, but it's schema work, not physics.
+    </li>
+    <li>
+      <strong>4 · Sample and batch by the read cohort.</strong> Sample on the artifact
+      that gets <em>read</em>, not the artifacts that get written — hash the trace id, and
+      Part&nbsp;4's shared-cohort property does the rest: every trace-reading evaluator
+      co-samples the same traces, so the fetch happens once and feeds k judges. Fetch
+      amplification drops from k to ~1 for the co-sampled set.
+    </li>
+    <li>
+      <strong>5 · Verdicts carry their evidence basis.</strong> A trace verdict is a
+      judgment about a snapshot — the companion series established there is no final
+      snapshot. So stamp it: evaluated-at-n-spans (or a frontier watermark) in the
+      annotation's metadata, latest-wins for the visible row (Part&nbsp;1's key, as
+      designed), full history in the run store. Then a "changed verdict" is a legible
+      event — new evidence, new judgment — rather than silent clobbering of the other
+      kind.
+    </li>
+  </ul>
+  <p>
+    Under these rules, design's scenario runs whole: the refire evaluator declares
+    R = "sibling tool calls" (a bounded extraction), T follows R (trace-idle),
+    W = {trace, span} with a structured output naming the offender, sampling hashes the
+    trace, and the run record stores the extraction it judged. Backend's meter reads
+    <em>k·n</em>, once, per quiet trace. Nobody had to lose.
+  </p>
+
+  <div class="callout">
+    <span class="label">the series in one paragraph</span>
+    Phoenix's second write path is one shape with one identity key, and that economy is the
+    whole story: humans, scripts, experiments, and (soon) online evaluators all write the
+    same row, distinguished by stamps and disciplined by an upsert. The evaluator grew from
+    a notebook function into a stored, versioned, prompt-hub-backed machine bound to its
+    data through a small mapping layer — and the online frontier is not a new evaluator but
+    a new binding, whose genuinely open question is scope: judges need more context than
+    their targets contain, verdicts need more altitudes than one, and reads are the only
+    resource in the system that scales quadratically if nobody prices them. Split the read
+    scope from the write scopes, bind the trigger to the read, make context a declared
+    extraction, and the annotation tables — which have been ready for machines since the
+    day the identifier column shipped — will hold whatever the judges decide.
+  </div>
+</main>
+
+<script>
+  // ---- scope machine -----------------------------------------------------------
+  const SM_SPANS = [
+    { id: "9f01", name: "handle_message", kind: "agent", depth: 0, tool: false },
+    { id: "9f02", name: "plan", kind: "llm", depth: 1, tool: false },
+    { id: "9f03", name: "lookup_order(A-1234)", kind: "tool", depth: 1, tool: true },
+    { id: "9f04", name: "lookup_order(A-1234)", kind: "tool", depth: 1, tool: true, refire: true },
+    { id: "9f05", name: "respond", kind: "llm", depth: 1, tool: false },
+  ];
+  // arrival order for per-arrival triggering (leaves end first, root last)
+  const SM_ARRIVAL = ["9f02", "9f03", "9f04", "9f05", "9f01"];
+  const N = SM_SPANS.length;
+
+  let smRead = "span", smTrig = "arrival";
+  const tree = document.getElementById("sm-tree");
+  const result = document.getElementById("sm-result");
+  const costTbl = document.getElementById("sm-cost");
+  const costBody = document.getElementById("sm-cost-body");
+  const els = {};
+
+  SM_SPANS.forEach((s) => {
+    const d = document.createElement("div");
+    d.className = `sm-span k-${s.kind}`;
+    d.style.marginLeft = s.depth * 26 + "px";
+    d.innerHTML = `<b>${s.name}</b><span class="m">span=${s.id}${s.refire ? " · identical args, 400ms after 9f03" : ""}</span><span class="badge"></span>`;
+    tree.appendChild(d);
+    els[s.id] = d;
+  });
+  const traceAnn = document.createElement("div");
+  traceAnn.className = "sm-trace-ann";
+  traceAnn.innerHTML = `<span>trace 7f2c — trace_annotations["contains_redundant_tool_call"]</span><span class="badge none">no verdict</span>`;
+  tree.prepend(traceAnn);
+
+  function readSetFor(targetId, present) {
+    if (smRead === "span") return [targetId];
+    if (smRead === "siblings") return SM_SPANS.filter((s) => s.tool && present.includes(s.id)).map((s) => s.id);
+    return present.slice();
+  }
+
+  function smRun() {
+    // reset visuals
+    SM_SPANS.forEach((s) => {
+      els[s.id].classList.remove("read", "unread");
+      els[s.id].querySelector(".badge").textContent = "";
+      els[s.id].querySelector(".badge").className = "badge";
+    });
+    const wSpan = document.getElementById("sm-wspan").checked;
+    const wTrace = document.getElementById("sm-wtrace").checked;
+    const evals = []; // {target, read:[], flagged:[]}
+    if (smTrig === "arrival") {
+      const present = [];
+      SM_ARRIVAL.forEach((id) => {
+        present.push(id);
+        const s = SM_SPANS.find((x) => x.id === id);
+        if (!s.tool) return; // evaluator filter: tool spans
+        const read = readSetFor(id, present);
+        const flagged = read.includes("9f03") && read.includes("9f04") && id === "9f04" ? ["9f04"] : [];
+        evals.push({ target: id, read, flagged });
+      });
+    } else {
+      // one evaluation per quiet trace; judge all tool spans in one pass
+      const present = SM_SPANS.map((s) => s.id);
+      const read = smRead === "span" ? ["9f03"] : readSetFor(null, present); // span-read + idle: still one span at a time
+      if (smRead === "span") {
+        evals.push({ target: "9f03", read: ["9f03"], flagged: [] });
+        evals.push({ target: "9f04", read: ["9f04"], flagged: [] });
+      } else {
+        evals.push({ target: "trace", read, flagged: read.includes("9f03") && read.includes("9f04") ? ["9f04"] : [] });
+      }
+    }
+
+    // aggregate
+    const readCount = evals.reduce((a, e) => a + e.read.length, 0);
+    const caught = evals.some((e) => e.flagged.length);
+    const lastRead = new Set(evals.flatMap((e) => e.read));
+    SM_SPANS.forEach((s) => els[s.id].classList.toggle("read", lastRead.has(s.id)));
+    SM_SPANS.forEach((s) => els[s.id].classList.toggle("unread", !lastRead.has(s.id)));
+
+    // span badges (write scope: span)
+    const lines = [];
+    evals.forEach((e) => {
+      const verdicts = e.target === "trace"
+        ? SM_SPANS.filter((s) => s.tool).map((s) => ({ id: s.id, bad: e.flagged.includes(s.id) }))
+        : [{ id: e.target, bad: e.flagged.includes(e.target) }];
+      verdicts.forEach((v) => {
+        if (wSpan) {
+          const b = els[v.id].querySelector(".badge");
+          if (v.bad) { b.textContent = "redundant_call=true"; b.className = "badge flag"; }
+          else if (!b.textContent) {
+            const wrong = SM_SPANS.find((s) => s.id === v.id)?.refire && !caught;
+            b.textContent = wrong ? "ok ✓ (wrong)" : "ok ✓";
+            b.className = "badge " + (wrong ? "okwrong" : "ok");
+          }
+        }
+      });
+      lines.push(
+        `eval fired · target=${e.target} · read ${e.read.length} span${e.read.length > 1 ? "s" : ""} · ` +
+        (e.flagged.length ? `<span class="bad">flagged ${e.flagged.join(", ")}</span>` : `<span class="dim">no defect visible</span>`)
+      );
+    });
+    // stale-pass case: siblings + arrival → 9f03 got judged before 9f04 existed
+    if (smTrig === "arrival" && smRead !== "span" && wSpan && caught) {
+      lines.push(`<span class="warn">note: span 9f03 was judged before 9f04 arrived — its "ok" verdict was filed on partial evidence and still stands</span>`);
+    }
+    // trace badge (write scope: trace)
+    const tb = traceAnn.querySelector(".badge");
+    if (wTrace && caught) { tb.textContent = "true — refire detected"; tb.className = "badge flag"; }
+    else { tb.textContent = wTrace ? (caught ? "" : "no verdict (nothing flagged)") : "not a write scope"; tb.className = "badge none"; }
+
+    // headline
+    let head;
+    if (!caught) head = `<span class="bad">✗ the refire escaped</span> — every read set was too small to contain the relationship`;
+    else {
+      const where = [wTrace ? "trace" : null, wSpan ? "span 9f04" : null].filter(Boolean).join(" + ");
+      head = where
+        ? `<span class="good">✓ refire caught</span> — verdict filed at: ${where}`
+        : `<span class="warn">△ refire caught but discarded — no write scope selected; the judgment evaporated</span>`;
+      if (caught && !wSpan && wTrace) head += ` · <span class="warn">trace-only: a human must now re-find WHICH call by hand</span>`;
+      if (caught && wSpan && !wTrace) head += ` · <span class="warn">span-only: trace tables can't filter for this defect</span>`;
+    }
+    result.innerHTML = [head, ...lines, `<b>spans read: ${readCount}</b> · evaluations: ${evals.length}`].join("<br />");
+
+    // cost table row
+    costTbl.hidden = false;
+    const cfg = `R=${smRead} · T=${smTrig} · W={${[wSpan ? "span" : "", wTrace ? "trace" : ""].filter(Boolean).join(",") || "∅"}}`;
+    const landOk = caught && ((wSpan && wTrace) ? "both altitudes" : wSpan ? "span only" : wTrace ? "trace only" : "nowhere");
+    const row = document.createElement("tr");
+    row.innerHTML = `<td>${cfg}</td><td class="${caught ? "cool" : "hot"}">${caught ? "yes" : "no"}</td><td>${caught ? landOk : "—"}</td><td class="${readCount > N ? "hot" : "cool"}">${readCount}</td>`;
+    costBody.prepend(row);
+    while (costBody.children.length > 5) costBody.removeChild(costBody.lastChild);
+  }
+
+  document.getElementById("sm-run").addEventListener("click", smRun);
+  document.getElementById("sm-read").addEventListener("modechange", (e) => (smRead = e.detail));
+  document.getElementById("sm-trig").addEventListener("modechange", (e) => (smTrig = e.detail));
+</script>
+<script src="shared.js"></script>
+</body>
+</html>

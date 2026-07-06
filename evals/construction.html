@@ -1,0 +1,420 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Part 3 · Building a judge in the browser</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Serif:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="../style.css" />
+<style>
+  /* builder wireframe */
+  .bw { font-family: var(--sans); }
+  .bw-stage { display: grid; gap: 8px; grid: "prompt out" auto "map preview" auto / 1.3fr 1fr; }
+  @media (max-width: 700px) { .bw-stage { grid: "prompt" auto "out" auto "map" auto "preview" auto / 1fr; } }
+  .bw .box {
+    border: 1.5px dashed var(--baseline);
+    border-radius: 8px;
+    padding: 0.55rem 0.65rem;
+    background: var(--surface);
+    cursor: pointer;
+    text-align: left;
+    color: inherit;
+    font-family: var(--sans);
+  }
+  .bw .box:hover { border-color: var(--ink-3); }
+  .bw .box.active { border-color: var(--accent); border-style: solid; background: var(--accent-wash); }
+  .bw .bl { font-family: var(--mono); font-size: 0.66rem; font-weight: 600; color: var(--ink-2); display: block; }
+  .bw .bd { font-size: 0.7rem; color: var(--ink-3); line-height: 1.45; display: block; margin-top: 3px; }
+  .bw-desc { border-top: 1px solid var(--hairline); margin-top: 1rem; padding-top: 0.85rem; font-size: 0.85rem; line-height: 1.55; min-height: 5.5em; font-family: var(--sans); }
+  .bw-desc .t { font-weight: 600; display: block; margin-bottom: 0.2rem; }
+  .bw-desc .t .m { font-family: var(--mono); font-size: 0.7rem; color: var(--accent); margin-left: 0.5em; font-weight: 500; }
+
+  /* mapping bench */
+  .mb { font-family: var(--sans); display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+  @media (max-width: 760px) { .mb { grid-template-columns: 1fr; } }
+  .mb h4 { font-family: var(--mono); font-size: 0.68rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: var(--ink-3); margin: 0 0 0.5rem; }
+  .mb pre { margin: 0 0 1rem; font-size: 0.7rem; max-height: 240px; overflow: auto; }
+  .mb .vrow { display: grid; grid-template-columns: 7.5rem 1fr; gap: 0.6rem; align-items: center; margin-bottom: 0.5rem; }
+  .mb .vname { font-family: var(--mono); font-size: 0.78rem; font-weight: 600; }
+  .mb select, .mb input[type="text"] {
+    font-family: var(--mono); font-size: 0.72rem; width: 100%;
+    padding: 0.3rem 0.45rem; border-radius: 6px;
+    border: 1px solid var(--baseline); background: var(--surface); color: var(--ink);
+  }
+  .mb .auto { font-family: var(--sans); font-size: 0.64rem; font-weight: 700; color: var(--status-good); margin-left: 0.4rem; }
+  .mb .warnline { font-family: var(--sans); font-size: 0.7rem; color: var(--kind-tool); margin: -0.2rem 0 0.5rem; grid-column: 2; }
+  .mb-compiled {
+    grid-column: 1 / -1;
+    font-family: var(--mono); font-size: 0.74rem; line-height: 1.7;
+    background: var(--surface-sunken); border: 1px solid var(--hairline);
+    border-radius: 6px; padding: 0.7rem 0.9rem; white-space: pre-wrap;
+  }
+  .mb-compiled .sub { color: var(--accent); font-weight: 500; }
+  .mb-compiled .unres { color: var(--status-critical); font-weight: 600; }
+  .mb-compiled .trunc { color: var(--kind-tool); font-weight: 600; }
+</style>
+</head>
+<body>
+<main>
+  <p class="eyebrow"><span class="k">part</span> = 3 / 5</p>
+  <h1>Building a judge in the browser</h1>
+  <p class="dek">
+    Phoenix now ships a full evaluator construction flow in the UI — and its most
+    interesting decisions are all acts of reuse: the prompt editor is the playground, the
+    output schema is an annotation config wearing a different label, and the input mapping
+    panel is a small form sitting on top of the abstraction the entire online-evals future
+    hangs on. This part reads the builder panel by panel, then takes the mapping layer
+    seriously as architecture.
+  </p>
+
+  <h2>Where evaluators are born</h2>
+  <p>
+    There is a global <code>/evaluators</code> registry page, and it is deliberately
+    read-only — a table of every evaluator, its kind, its prompt, its model, and <em>which
+    datasets use it</em> (<code>app/src/pages/evaluators/</code>). Creation happens in
+    context: the dataset's Evaluators tab and the playground both mount the same
+    <code>AddEvaluatorMenu</code> — new LLM evaluator, LLM evaluator from a curated
+    template, new code evaluator, or a built-in
+    (<code>app/src/components/evaluators/AddEvaluatorMenu.tsx</code>). The flows are even
+    deep-linkable (<code>?createLlmEvaluator=true</code>), which tells you the team expects
+    other surfaces — docs, agents, empty states — to open them. Creation being
+    dataset-scoped is era-2's shape (Part&nbsp;2) showing through the chrome: an evaluator
+    is born already bound, because an unbound evaluator can't be tested, and the builder is
+    organized entirely around testing.
+  </p>
+
+  <figure class="widget breakout bw">
+    <div class="widget__head">
+      <span class="widget__title">The LLM builder, as panels</span>
+      <span class="widget__hint">Click a panel for what it does and what it reuses</span>
+    </div>
+    <div class="widget__body">
+      <div class="bw-stage" id="bw-stage"></div>
+      <div class="bw-desc" id="bw-desc"></div>
+    </div>
+    <figcaption>
+      A two-pane slideover: authoring on the left, evidence on the right. Nothing here is
+      novel UI — and that's the observation. Every panel is a borrowed component from a
+      part of Phoenix the user already trusts.
+    </figcaption>
+  </figure>
+
+  <h2>Three observations worth carrying forward</h2>
+  <h3>1. The output schema is an annotation config, and the UI says so out loud</h3>
+  <p>
+    The section where you define the judge's verdict — choices, each a label with an
+    optional score, minimum two; an optimization direction; an "include explanation"
+    switch — is titled <strong>"Evaluator Annotation"</strong>
+    (<code>EvaluatorCategoricalChoiceConfig.tsx</code>). The name field is disabled,
+    mirroring the evaluator's name; the store syncs them automatically. This is Part&nbsp;1's
+    config system, generated rather than authored — and it closes the loop Part&nbsp;1
+    left open: configs validate nothing <em>at the write path</em>, but here the config is
+    compiled <em>into the writer</em>. The judge's choices are constrained to the config's
+    labels by construction (structured output), so machine-written annotations can't drift
+    from their vocabulary the way human- and API-written ones can. The one writer that
+    honors the config is the one whose config was generated from it.
+  </p>
+  <h3>2. The judge's prompt is a prompt, full stop</h3>
+  <p>
+    The prompt panel literally mounts the playground's template editor with save/tools
+    disabled (<code>EvaluatorChatTemplate.tsx</code> wrapping
+    <code>PlaygroundTemplate</code>) — same model picker, same mustache/f-string toggle,
+    same variable derivation. Combined with the prompt-hub delegation from Part&nbsp;2
+    (evaluator → <code>prompt_id</code> + version tag), the message is consistent: judge
+    prompts get no special ontology. They are versioned, taggable, playground-testable
+    prompts whose consumer happens to be a daemon. The intended promotion workflow —
+    iterate, benchmark with an experiment, tag, and the evaluator follows the tag — treats
+    the judge as an LLM task under test, which it is.
+  </p>
+  <h3>3. Convention first, mapping as the escape hatch</h3>
+  <p>
+    The mapping panel renders one row per template variable, derived live from the prompt,
+    each switchable between a <em>path</em> into the data and a <em>literal</em>. Its
+    caption is the design philosophy in one sentence: <em>"You can leave these blank if
+    your variable names match the field names."</em> Name a variable
+    <code>{{input}}</code> and it binds itself; name it <code>{{question}}</code> and you
+    point it somewhere. Code evaluators get the same panel with variables read from the
+    function signature instead — <code>def evaluate(output, reference=None, input=None,
+    metadata=None)</code> — the client-era convention (Part&nbsp;2) reborn as UI. And note
+    the small vocabulary shift the test loop performs: when you pick a real example, the
+    example's stored output is offered to the judge as <code>reference</code>, and
+    "output" means the <em>task's</em> output. The builder quietly teaches the eval
+    worldview: the dataset holds the question and the answer key; the thing being graded
+    is always fresh.
+  </p>
+
+  <h2>The mapping layer, taken seriously</h2>
+  <p>
+    Under the panel is a two-field object that the whole future leans on
+    (<code>src/phoenix/db/types/evaluators.py:251–253</code>):
+  </p>
+  <pre><code>class InputMapping(DBBaseModel):
+    literal_mapping: dict[str, Any]
+    path_mapping: dict[str, JSONPath]</code></pre>
+  <p>
+    The JSONPath dialect is a deliberately weakened RFC-9535 subset — dot and bracket
+    access, indices, wildcards, slices; <strong>no recursive descent, no filters, no
+    unions</strong> (<code>types/evaluators.py:202–245</code>). A mapping can point, but it
+    cannot search. That restriction reads differently depending on the data source, and
+    walking the three sources in order is the best preview of Part&nbsp;5 available:
+  </p>
+  <ul>
+    <li><strong>Dataset examples</strong> are flat little dicts — <code>{input, output, metadata}</code> plus the task's output. Pointing is trivial; the convention defaults usually suffice. This is the world the mapping layer was built in.</li>
+    <li><strong>Spans</strong> are one entity with a deep attribute bag. The pointing still works, but the paths get long and conventional — <code>attributes.llm.output_messages.0.message.content</code> — inheriting every flattening quirk OpenInference imposes (companion series, Part&nbsp;2). Nothing matches evaluator parameter names by accident anymore.</li>
+    <li><strong>Traces</strong> break the model. A trace has no attribute bag, no input, no output — it's a label over spans (companion series, Part&nbsp;1). There is nothing for a path to point <em>at</em> until something conjures a document from the tree: the root span's I/O, a filtered set of sub-spans, a rendered transcript. The internal spec work names this properly: <strong>extraction</strong> (hoist fields out of a tree into an evaluable payload) as a distinct step from <strong>mapping</strong> (rename payload fields into evaluator parameters). Today one dict does both jobs, because datasets never needed the distinction. Projects will.</li>
+  </ul>
+
+  <figure class="widget breakout">
+    <div class="widget__head">
+      <span class="widget__title">The mapping bench</span>
+      <div class="seg" id="mb-seg" role="group" aria-label="Data source">
+        <button data-mode="dataset" aria-pressed="true">Dataset example</button>
+        <button data-mode="span" aria-pressed="false">LLM span</button>
+        <button data-mode="trace" aria-pressed="false">Trace</button>
+      </div>
+    </div>
+    <div class="widget__body">
+      <div class="mb">
+        <div>
+          <h4>the payload — what a path can point at</h4>
+          <pre id="mb-payload"></pre>
+        </div>
+        <div>
+          <h4>the judge's parameters</h4>
+          <div id="mb-rows"></div>
+        </div>
+        <div class="mb-compiled" id="mb-compiled"></div>
+      </div>
+    </div>
+    <figcaption id="mb-note"></figcaption>
+  </figure>
+
+  <h2>Code evaluators: the same bench, sharper tools</h2>
+  <p>
+    The code path replaces the prompt panel with a CodeMirror editor (Python or
+    TypeScript), starter templates for the classic heuristics, a sandbox picker, and — the
+    detail that matters — <strong>versioning on every edit</strong>: saving changes creates
+    a new <code>code_evaluator_code_versions</code> row rather than mutating the old one.
+    Output configs may be numeric here, with bounds and a threshold ("the cutoff used to
+    visually distinguish good from bad scores") — the LLM/code asymmetry from Part&nbsp;2
+    surfaced as form fields. The test section is identical in spirit: run against a real
+    example, see the annotation it would produce, via the same
+    <code>evaluatorPreviews</code> mutation that powers the LLM preview — a dry run that
+    executes the full pipeline (mapping included) and persists nothing.
+  </p>
+  <p>
+    That preview mutation deserves its sentence of respect: it means the builder's promise
+    is behavioral, not cosmetic. What you saw in the preview is what the daemon will do,
+    because both run the same evaluator, through the same mapping, on the same shapes. For
+    a system whose Part-1 configs enforce nothing, the builder is where correctness
+    actually gets manufactured — upstream, in the machine, rather than downstream, at the
+    write.
+  </p>
+
+  <div class="callout">
+    <span class="label">part 3 in one paragraph</span>
+    The builder is reuse all the way down — playground editor for the prompt, annotation
+    config for the output, convention-plus-mapping for the inputs, a real example and a
+    dry-run mutation for the feedback loop — and the reuse is the argument: a judge is an
+    ordinary LLM task whose output schema happens to be an annotation vocabulary. The
+    mapping layer underneath is small and deliberately weak: it can point but not search,
+    which is exactly enough for datasets and spans, and exactly not enough for traces —
+    where there is nothing to point at until an extraction step conjures it. That missing
+    step is where the next two parts live.
+  </div>
+</main>
+
+<script>
+  // ---- builder wireframe ------------------------------------------------------
+  const BW = [
+    { key: "prompt", area: "prompt", label: "EVALUATOR PROMPT", body: "the playground's template editor, borrowed whole: model picker, mustache/f-string, variables derived live" },
+    { key: "out", area: "out", label: "EVALUATOR ANNOTATION", body: "choices (label + optional score, min 2) · optimization direction · include-explanation — an annotation config, generated" },
+    { key: "map", area: "map", label: "MAP PROMPT VARIABLES", body: "one row per variable · path or literal · “leave blank if your variable names match the field names”" },
+    { key: "preview", area: "preview", label: "TEST LOOP", body: "pick a real dataset example → run → see the exact annotation it would write; evaluatorPreviews, persists nothing" },
+  ];
+  const BW_DESC = {
+    prompt: ["Evaluator Prompt", "EvaluatorChatTemplate.tsx", "PlaygroundTemplate with prompt-save, tools, and response-format disabled. The judge inherits the playground's model/provider picker and template compilation — and, one table down, the prompt hub's versioning and tags. Judge prompts are prompts; the daemon is just another consumer following a tag."],
+    out: ["Evaluator Annotation", "EvaluatorCategoricalChoiceConfig.tsx", "The output schema. Name mirrors the evaluator (disabled field, auto-synced); choices become the structured-output vocabulary the model must pick from; scores ride along per label. This is the one place in Phoenix where an annotation config is coupled to a writer by construction rather than by hope."],
+    map: ["Map Prompt Variables", "EvaluatorInputMapping.tsx", "Path-or-literal per variable, with autocomplete over the flattened payload keys. Unmapped variables fall back to name-matching. For code evaluators the variables come from the function signature instead — same panel, same InputMapping object underneath."],
+    preview: ["The test loop", "EvaluatorExampleSelect / EvaluatorOutputPreview", "Select a real example from the bound dataset; the bench maps example.input→input, example.output→reference, and the task's output→output — then runs the actual evaluator inline. The preview is behaviorally identical to production because it is the production path, minus the INSERT."],
+  };
+  const bwStage = document.getElementById("bw-stage");
+  const bwDesc = document.getElementById("bw-desc");
+  BW.forEach((b) => {
+    const e = document.createElement("button");
+    e.className = "box";
+    e.style.gridArea = b.area;
+    e.innerHTML = `<span class="bl">${b.label}</span><span class="bd">${b.body}</span>`;
+    e.addEventListener("click", () => {
+      bwStage.querySelectorAll(".box").forEach((x) => x.classList.toggle("active", x === e));
+      const [t, m, body] = BW_DESC[b.key];
+      bwDesc.innerHTML = `<span class="t">${t}<span class="m">${m}</span></span>${body}`;
+    });
+    bwStage.appendChild(e);
+  });
+  bwDesc.innerHTML = `<span class="t">Click a panel<span class="m">component</span></span>Select any panel to read its role and what it borrows.`;
+
+  // ---- mapping bench -----------------------------------------------------------
+  const TEMPLATE = [
+    "You are grading a support-bot answer.",
+    "Question: {{input}}",
+    "Answer: {{output}}",
+    "Context: {{context}}",
+    "Respond with exactly one of: correct, incorrect.",
+  ].join("\n");
+  const VARS = ["input", "output", "context"];
+
+  const SOURCES = {
+    dataset: {
+      payload: `{
+  "input":    "Where is my order?",
+  "output":   "It shipped Tuesday — arriving Thursday.",
+  "reference": "Look up the order; give a dated ETA.",
+  "metadata": { "priority": "p1" }
+}
+// plus the task's fresh output when
+// run inside an experiment`,
+      paths: ["input", "output", "reference", "metadata.priority"],
+      values: {
+        "input": "Where is my order?",
+        "output": "It shipped Tuesday — arriving Thursday.",
+        "reference": "Look up the order; give a dated ETA.",
+        "metadata.priority": "p1",
+      },
+      note: "The home turf. Two of three variables bind by name alone (green “auto”); only {{context}} needs a decision. This is why the builder can say “leave these blank” with a straight face.",
+      warn: null,
+    },
+    span: {
+      payload: `{
+  "name": "respond",
+  "span_kind": "LLM",
+  "attributes": {
+    "input.value":  "Where is my order?",
+    "output.value": "It shipped Tuesday…",
+    "llm.input_messages.0.message.role": "system",
+    "llm.input_messages.0.message.content": "You are a support agent…",
+    "llm.output_messages.0.message.content": "It shipped Tuesday…",
+    "retrieval.documents.0.document.content": "Order A-1234: shipped 7/1…"
+  }
+}`,
+      paths: [
+        "attributes['input.value']",
+        "attributes['output.value']",
+        "attributes['llm.output_messages.0.message.content']",
+        "attributes['retrieval.documents.0.document.content']",
+      ],
+      values: {
+        "attributes['input.value']": "Where is my order?",
+        "attributes['output.value']": "It shipped Tuesday…",
+        "attributes['llm.output_messages.0.message.content']": "It shipped Tuesday…",
+        "attributes['retrieval.documents.0.document.content']": "Order A-1234: shipped 7/1…",
+      },
+      note: "One entity, deep bag. Everything is still pointable — but nothing auto-binds, and every path is an OpenInference convention you have to know. The mapping layer works; the convention layer is doing the real lifting.",
+      warn: null,
+    },
+    trace: {
+      payload: `{
+  "trace_id": "7f2c…",
+  "start_time": "…", "end_time": "…"
+}
+// that's the whole row. a trace has
+// no input, no output, no attributes —
+// content must be CONJURED from spans:
+//   root_span.attributes['input.value']
+//   root_span.attributes['output.value']
+//   spans[*]        → rendered tree
+//   spans[kind=TOOL] → needs a filter
+//                      the dialect forbids`,
+      paths: [
+        "root_span.attributes['input.value']",
+        "root_span.attributes['output.value']",
+        "spans[*] (rendered tree)",
+      ],
+      values: {
+        "root_span.attributes['input.value']": "Where is my order?",
+        "root_span.attributes['output.value']": "It shipped Tuesday…",
+        "spans[*] (rendered tree)": "[agent handle_message 3.2s]\n  [llm plan …]\n  [tool lookup_order …]\n  [tool lookup_order …]  ← again\n  [llm respond …]\n  <span class=\"trunc\">…9 spans, ~14,000 tokens — truncated</span>",
+      },
+      note: "The model breaks. Every offered path is a fiction the system would have to manufacture first: “root span” is a resolved predicate, “rendered tree” is an extraction step with a token budget, and “tool spans only” needs a filter the JSONPath dialect deliberately forbids. Extraction and mapping are different jobs; datasets never made us notice.",
+      warn: "none of these paths exist — a trace row holds ids and timestamps; everything below the line is an extraction step wearing a path costume",
+    },
+  };
+
+  let mbSource = "dataset";
+  const mbSel = {}; // var -> selected path or "__lit"
+  const mbLit = {}; // var -> literal text
+  const mbPayload = document.getElementById("mb-payload");
+  const mbRows = document.getElementById("mb-rows");
+  const mbCompiled = document.getElementById("mb-compiled");
+  const mbNote = document.getElementById("mb-note");
+
+  function autoBind(v, src) {
+    // name-match convention: exact field name present in paths
+    return src.paths.find((p) => p === v) || null;
+  }
+  function mbRender() {
+    const src = SOURCES[mbSource];
+    mbPayload.textContent = src.payload;
+    mbRows.innerHTML = "";
+    VARS.forEach((v) => {
+      const row = document.createElement("div");
+      row.className = "vrow";
+      const auto = autoBind(v, src);
+      const cur = mbSel[mbSource]?.[v] ?? "";
+      const opts = [
+        `<option value="">${auto ? `(auto → ${auto})` : "— unmapped —"}</option>`,
+        ...src.paths.map((p) => `<option value="${p}"${cur === p ? " selected" : ""}>${p}</option>`),
+        `<option value="__lit"${cur === "__lit" ? " selected" : ""}>literal…</option>`,
+      ].join("");
+      row.innerHTML = `<span class="vname">{{${v}}}${auto && !cur ? '<span class="auto">auto</span>' : ""}</span>
+        <span><select aria-label="mapping for ${v}">${opts}</select>
+        ${cur === "__lit" ? `<input type="text" placeholder="literal value" value="${mbLit[v] ?? ""}" style="margin-top:4px" />` : ""}</span>`;
+      row.querySelector("select").addEventListener("change", (e) => {
+        (mbSel[mbSource] ??= {})[v] = e.target.value;
+        mbRender();
+      });
+      row.querySelector("input")?.addEventListener("input", (e) => {
+        mbLit[v] = e.target.value;
+        mbCompile();
+      });
+      mbRows.appendChild(row);
+    });
+    if (src.warn) {
+      const w = document.createElement("div");
+      w.className = "warnline";
+      w.textContent = "⚠ " + src.warn;
+      mbRows.appendChild(w);
+    }
+    mbNote.textContent = src.note;
+    mbCompile();
+  }
+  function mbCompile() {
+    const src = SOURCES[mbSource];
+    let out = TEMPLATE;
+    VARS.forEach((v) => {
+      const sel = mbSel[mbSource]?.[v] ?? "";
+      let val = null;
+      if (sel === "__lit") val = mbLit[v] || null;
+      else if (sel) val = src.values[sel];
+      else {
+        const auto = autoBind(v, src);
+        if (auto) val = src.values[auto];
+      }
+      out = out.replace(
+        `{{${v}}}`,
+        val != null ? `<span class="sub">${val}</span>` : `<span class="unres">{{${v}}} ← unresolved</span>`
+      );
+    });
+    mbCompiled.innerHTML = "compiled prompt →\n" + out;
+  }
+  mbRender();
+  document.getElementById("mb-seg").addEventListener("modechange", (e) => {
+    mbSource = e.detail;
+    mbRender();
+  });
+</script>
+<script src="shared.js"></script>
+</body>
+</html>
