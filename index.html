@@ -101,6 +101,56 @@
   .toc .n { font-family: var(--mono); font-size: 0.72rem; color: var(--accent); display: block; margin-bottom: 0.3rem; }
   .toc .t { font-family: var(--sans); font-weight: 600; font-size: 0.98rem; display: block; margin-bottom: 0.3rem; letter-spacing: -0.01em; }
   .toc .d { font-family: var(--sans); font-size: 0.82rem; color: var(--ink-2); line-height: 1.5; display: block; }
+
+  /* companion-series feature card */
+  .companion {
+    margin: 2.5rem 0 1.75rem;
+    background: var(--accent-wash);
+    border: 1px solid color-mix(in srgb, var(--accent) 25%, transparent);
+    border-left: 3px solid var(--accent);
+    border-radius: 12px;
+    padding: 1.4rem 1.5rem 1.5rem;
+  }
+  .companion__eyebrow {
+    font-family: var(--mono);
+    font-size: 0.72rem;
+    letter-spacing: 0.04em;
+    color: var(--accent);
+    margin: 0 0 0.35rem;
+  }
+  .companion__title { margin: 0 0 0.5rem; font-size: 1.25rem; letter-spacing: -0.01em; }
+  .companion__title a { text-decoration: none; }
+  .companion__title a:hover { text-decoration: underline; }
+  .companion__dek {
+    font-family: var(--sans);
+    font-size: 0.88rem;
+    color: var(--ink-2);
+    line-height: 1.55;
+    margin: 0 0 1rem;
+    max-width: 60ch;
+  }
+  .companion__parts { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.35rem; }
+  .companion__parts a {
+    display: flex;
+    gap: 0.6rem;
+    align-items: baseline;
+    text-decoration: none;
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 0.86rem;
+    padding: 0.3rem 0;
+    border-bottom: 1px solid color-mix(in srgb, var(--accent) 12%, transparent);
+  }
+  .companion__parts li:last-child a { border-bottom: 0; }
+  .companion__parts a:hover { color: var(--accent-ink); }
+  .companion__parts a:hover .pt { text-decoration: underline; }
+  .companion__parts .n {
+    font-family: var(--mono);
+    font-size: 0.72rem;
+    color: var(--accent);
+    flex: 0 0 auto;
+    min-width: 3.2em;
+  }
 </style>
 </head>
 <body>
@@ -179,14 +229,24 @@
       <span class="d">Subagents, fan-out, and long-running work. What stresses the OTel model, what stresses the waterfall, and which habits to abandon before they calcify.</span></a>
   </nav>
 
-  <div class="aside">
-    <p style="margin: 0">
-      <strong>Companion series.</strong> <a href="evals/index.html">The Second Write Path</a>
-      picks up where Part&nbsp;4 leaves off: Phoenix's judgment layer — the annotation
-      model and its identity key, evaluators as stored objects, the construction UI, and
-      the design questions around online evals, scopes, and read amplification.
+  <section class="companion" aria-labelledby="companion-h">
+    <p class="companion__eyebrow">a companion series</p>
+    <h2 id="companion-h" class="companion__title"><a href="evals/index.html">The Second Write Path</a></h2>
+    <p class="companion__dek">
+      This series is about the facts Phoenix stores. Its companion is about the
+      <em>judgments</em> written on top of them — the annotation model and its identity
+      key, evaluators as stored server-side objects, the construction UI, and the open
+      design questions around online evals, scopes, and read amplification. Start here if
+      you've read the model; read that one if you're building the evaluation layer.
     </p>
-  </div>
+    <ul class="companion__parts">
+      <li><a href="evals/annotations.html"><span class="n">part 1</span><span class="pt">Judgment as a row</span></a></li>
+      <li><a href="evals/evaluators.html"><span class="n">part 2</span><span class="pt">The evaluator becomes a row</span></a></li>
+      <li><a href="evals/construction.html"><span class="n">part 3</span><span class="pt">Building a judge in the browser</span></a></li>
+      <li><a href="evals/online.html"><span class="n">part 4</span><span class="pt">The project is a firehose</span></a></li>
+      <li><a href="evals/scopes.html"><span class="n">part 5</span><span class="pt">What may the judge read, and what may it mark?</span></a></li>
+    </ul>
+  </section>
 
   <div class="aside">
     <p style="margin: 0">
